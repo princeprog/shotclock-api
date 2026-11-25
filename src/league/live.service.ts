@@ -11,6 +11,8 @@ import type { LiveClockDto, LiveEventDto, LiveStartDto, ShotClockCommandDto, Tab
 type Database = Kysely<DB> | Transaction<DB>;
 export const SCORER_MOVED = 'This game is being scored on another device.';
 const PLAYER_KINDS = ['points', 'rebound', 'assist', 'steal', 'block', 'turnover', 'foul'] as const;
+// A player's fifth personal foul disqualifies them, so no later play can be recorded for them.
+const FOUL_LIMIT = 5;
 
 // Live scoring: one device holds a live game and records plays as events. Score, fouls and player lines are always
 // derived from the events that were not undone, and finishing writes the result and player stats like a manual score.
@@ -147,6 +149,8 @@ export class LiveService {
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
     const known = new Set((await tx.selectFrom('league.game_events').select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
     let sequence = (await tx.selectFrom('league.game_events').select(sql<number>`coalesce(max(sequence), 0)`.as('last')).where('game_id', '=', gameId).executeTakeFirstOrThrow()).last;
+    const fouls = new Map((await tx.selectFrom('league.game_events').select(['roster_id', sql<number>`count(*)::int`.as('count')]).where('game_id', '=', gameId)
+      .where('kind', '=', 'foul').where('voided_at', 'is', null).where('roster_id', 'is not', null).groupBy('roster_id').execute()).map((row) => [row.roster_id!, row.count]));
     for (const event of events) {
       if (known.has(event.id)) continue;
       if (!sides.includes(event.seasonTeamId)) throw new BadRequestException('A play must belong to one of the two teams');
@@ -154,6 +158,11 @@ export class LiveService {
       if (playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId) throw new BadRequestException('Choose a player from that team’s roster');
       if (!playerKind && event.rosterId) throw new BadRequestException('A timeout belongs to the team, not a player');
       if ((event.kind === 'points') !== (event.points !== undefined && event.points !== null)) throw new BadRequestException('Points must be 1, 2 or 3 for a scoring play');
+      if (playerKind) {
+        const count = fouls.get(event.rosterId!) ?? 0;
+        if (count >= FOUL_LIMIT) throw new BadRequestException('This player has fouled out, so no more plays can be recorded for them');
+        if (event.kind === 'foul') fouls.set(event.rosterId!, count + 1);
+      }
       sequence += 1;
       await tx.insertInto('league.game_events').values({ id: event.id, game_id: gameId, sequence, kind: event.kind, points: event.kind === 'points' ? event.points! : null, season_team_id: event.seasonTeamId,
         roster_id: playerKind ? event.rosterId! : null, period: event.period, clock_ms: event.clockMs ?? null, recorded_by_user_id: user, device_id: deviceId, client_recorded_at: new Date(event.recordedAt) }).execute();

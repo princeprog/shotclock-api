@@ -212,6 +212,18 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await post(`${splitLive}/clock`, { deviceId: deviceB, epoch: operator.table.clockEpoch, running: true, remainingMs: 600000, at: new Date().toISOString() }).expect(201);
     await post(`${splitLive}/shot-clock`, { deviceId: deviceB, commandId: randomUUID(), epoch: operator.table.clockEpoch, remainingMs: 1000, running: false, visible: true, at: new Date().toISOString() }).expect(400);
     const games = (await get('/scorekeeping/games').expect(200)).body.games;
+
+    // A fifth personal foul disqualifies the player until a foul is undone.
+    const fouler = roster[hawks.id][1];
+    const fourFouls = Array.from({ length: 4 }, () => play('foul', hawks.id, fouler));
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: fourFouls }).expect(201);
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('foul', hawks.id, fouler), play('rebound', hawks.id, fouler)] }).expect(400);
+    const fifth = play('foul', hawks.id, fouler);
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: [fifth] }).expect(201);
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, fouler, { points: 2 })] }).expect(400);
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, undefined)] }).expect(201);
+    await post(`${splitLive}/events/${fifth.id}/void`, { deviceId: deviceA }).expect(201);
+    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, fouler)] }).expect(201);
     expect(games.find((item: { id: string }) => `/games/${item.id}/live` === splitLive)).toMatchObject({ table_mode: 'split' });
 
     await post(`/seasons/${season.id}/status`, { status: 'draft' }).expect(400);
