@@ -110,7 +110,8 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const stats = await db.selectFrom('league.player_game_stats').selectAll().where('game_id', '=', game.id).execute();
     expect(stats.filter((row) => row.best_player).map((row) => row.roster_id)).toEqual([roster[owls.id][0]]);
     expect(stats.find((row) => row.roster_id === roster[owls.id][1])).toMatchObject({ points: 1, rebounds: 1, fouls: 1 });
-    expect(stats.find((row) => row.roster_id === roster[hawks.id][0])).toBeUndefined();
+    // Undo removes the statistic, not the recorded appearance.
+    expect(stats.find((row) => row.roster_id === roster[hawks.id][0])).toMatchObject({ points: 0, rebounds: 0, fouls: 0 });
     expect((await get(`/seasons/${season.id}/standings`).expect(200)).body[0]).toMatchObject({ id: owls.id, wins: 1 });
     await post(`/games/${game.id}/forfeit`, { forfeitingTeamId: hawks.id }).expect(400);
 

@@ -1,0 +1,120 @@
+import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { randomUUID } from 'node:crypto';
+import request from 'supertest';
+import { AppModule } from '../app.module';
+import { AuthMailer } from '../auth/auth-mailer.service';
+import { DatabaseService } from '../database/database.service';
+
+const databaseTests = process.env.AUTH_TEST_DB === '1' && /^shotclock_auth_dev_test_[a-f0-9]+$/.test(process.env.DB_NAME ?? '') ? describe : describe.skip;
+databaseTests('participation and audited corrections', () => {
+  let app: INestApplication;
+  let auth: string;
+  let outsider: string;
+  let season: string;
+  let division: string;
+  let teams: string[];
+  let roster: string[][];
+  let gameId: string;
+  let path: string;
+  let device: string;
+  const post = (url: string, body: object, token = auth) => request(app.getHttpServer()).post(url).set('Authorization', token).send(body);
+  const get = (url: string, token = auth) => request(app.getHttpServer()).get(url).set('Authorization', token);
+  const event = (extra: object = {}) => ({ id: randomUUID(), kind: 'points', points: 2, seasonTeamId: teams[0], rosterId: roster[0][0], period: 1, clockMs: 120000, recordedAt: new Date().toISOString(), ...extra });
+
+  beforeAll(async () => {
+    process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
+    const emails: { email: string; token: string }[] = [];
+    const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({
+      send: async (email: string, _purpose: string, token: string) => { emails.push({ email, token }); }, notice: async () => {},
+    }).compile();
+    app = module.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    await app.init();
+    const account = async () => {
+      const email = `${randomUUID()}@example.test`, password = 'correct-horse-battery-123';
+      await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
+      await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
+      return `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+    };
+    auth = await account(); outsider = await account();
+    const org = (await post('/league/organizations', { name: 'Statistics tests' }).expect(201)).body.id;
+    const league = (await post(`/league/organizations/${org}/leagues`, { name: 'Test league' }).expect(201)).body.id;
+    season = (await post(`/league/leagues/${league}/seasons`, { name: 'Test season', startDate: '2026-01-01' }).expect(201)).body.id;
+    division = (await get(`/league/seasons/${season}/divisions`).expect(200)).body[0].id;
+    for (const name of ['Home', 'Away']) await post(`/league/leagues/${league}/teams`, { name, seasonId: season, divisionId: division }).expect(201);
+    teams = (await get(`/league/seasons/${season}/teams?divisionId=${division}`).expect(200)).body.map((t: { id: string }) => t.id);
+    roster = [[], []];
+    for (let side = 0; side < 2; side++) for (let i = 0; i < 3; i++) {
+      const player = (await post(`/league/organizations/${org}/players`, { firstName: `Player ${side}`, lastName: `${i}`, dateOfBirth: '2000-01-01' }).expect(201)).body.id;
+      roster[side].push((await post(`/league/season-teams/${teams[side]}/roster`, { playerId: player, jerseyNumber: i + 1 }).expect(201)).body.id);
+    }
+    await post(`/league/seasons/${season}/status`, { status: 'active' }).expect(201);
+  });
+  beforeEach(async () => {
+    const db = app.get(DatabaseService).db;
+    gameId = (await db.insertInto('league.games').values({ season_id: season, division_id: division, home_season_team_id: teams[0], away_season_team_id: teams[1], stage: 'preliminary', status: 'scheduled' }).returning('id').executeTakeFirstOrThrow()).id;
+    path = `/league/games/${gameId}/live`; device = randomUUID();
+    await post(`${path}/start`, { deviceId: device, periodCount: 1, periodMinutes: 10, overtimeMinutes: 5, bonusFouls: 5 }).expect(201);
+  });
+  afterAll(async () => { await app?.close(); });
+
+  it('saves zero-stat appearances and excludes DNP, without inventing participation for unmarked players', async () => {
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][1], status: 'played' }).expect(201);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][2], status: 'dnp' }).expect(201);
+    const view = (await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(201)).body;
+    expect(view.home.players.map((p: { participation: string }) => p.participation)).toEqual(['played', 'played', 'dnp']);
+    expect(view.away.players[0].participation).toBe('unmarked');
+    await post(`${path}/finish`, { deviceId: device }).expect(201);
+    const stats = await app.get(DatabaseService).db.selectFrom('league.player_game_stats').selectAll().where('game_id', '=', gameId).execute();
+    expect(stats).toHaveLength(2);
+    expect(stats.find((s) => s.roster_id === roster[0][1])).toMatchObject({ points: 0, rebounds: 0, assists: 0 });
+  });
+
+  it('protects DNP and roster ownership while allowing explicit participation correction', async () => {
+    await post(`${path}/participation`, { deviceId: randomUUID(), rosterId: roster[0][0], status: 'played' }).expect(409);
+    await post(`${path}/participation`, { deviceId: device, rosterId: randomUUID(), status: 'played' }).expect(400);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(201);
+    await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(400);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'played' }).expect(201);
+    const play = event(); await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(400);
+    await post(`${path}/events/${play.id}/void`, { deviceId: device }).expect(201);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'unmarked' }).expect(201);
+    expect((await get(path).expect(200)).body.home.players[0].participation).toBe('unmarked');
+  });
+
+  it('atomically reattributes a basket, preserves its original entry and retries without duplicate corrections', async () => {
+    const play = event(); await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201);
+    const correction = { deviceId: device, commandId: randomUUID(), expectedRevision: 0, event: { ...play, points: 3, seasonTeamId: teams[1], rosterId: roster[1][1], clockMs: 119900 }, reason: 'Wrong player and shot value' };
+    const result = (await post(`${path}/events/${play.id}/correct`, correction).expect(201)).body;
+    expect(result.home.score).toBe(0); expect(result.away.score).toBe(3);
+    expect(result.away.players[1]).toMatchObject({ points: 3, participation: 'played' });
+    expect(result.periodScores[0]).toMatchObject({ home: 0, away: 3 });
+    await post(`${path}/events/${play.id}/correct`, correction).expect(201);
+    await post(`${path}/events/${play.id}/correct`, { ...correction, commandId: randomUUID() }).expect(409);
+    await post(`${path}/events/${play.id}/correct`, { ...correction, reason: 'Different payload' }).expect(409);
+    const history = (await get(`${path}/events`).expect(200)).body;
+    const corrected = history.find((e: { id: string }) => e.id === play.id);
+    expect(corrected.revision).toBe(1); expect(corrected.corrections).toHaveLength(1);
+    expect(corrected.corrections[0]).toMatchObject({ before: { points: 2, rosterId: roster[0][0] }, after: { points: 3, rosterId: roster[1][1] }, reason: correction.reason });
+    expect(corrected.corrections[0].at).toBeTruthy(); expect(corrected.corrections[0].by).toBeTruthy();
+    const undone = (await post(`${path}/events/${play.id}/void`, { deviceId: device }).expect(201)).body;
+    expect(undone.away.score).toBe(0);
+    await post(`${path}/events/${play.id}/correct`, { ...correction, commandId: randomUUID(), expectedRevision: 1 }).expect(409);
+  });
+
+  it('rejects invalid corrections and prevents writes by another scorer or after finishing', async () => {
+    const play = event(); await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201);
+    const body = { deviceId: device, commandId: randomUUID(), expectedRevision: 0, event: play };
+    await post(`${path}/events/${play.id}/correct`, body, outsider).expect(404);
+    await get(`${path}/events`, outsider).expect(404);
+    await post(`${path}/events/${play.id}/correct`, { ...body, deviceId: randomUUID() }).expect(409);
+    for (const invalid of [{ rosterId: roster[1][0] }, { period: 2 }, { clockMs: 600001 }, { kind: 'assist' }, { points: 4 }]) {
+      await post(`${path}/events/${play.id}/correct`, { ...body, event: { ...play, ...invalid } }).expect(400);
+    }
+    await post(`${path}/finish`, { deviceId: device }).expect(201);
+    await post(`${path}/events/${play.id}/correct`, body).expect(400);
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][1], status: 'played' }).expect(400);
+  });
+});

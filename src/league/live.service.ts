@@ -6,7 +6,7 @@ import { ensureNotArchived } from '../common/request-scope';
 import { LeagueService } from './league.service';
 import { liveSnapshot } from './live-snapshot';
 import { bestPlayer } from './best-player';
-import type { LiveClockDto, LiveEventDto, LiveStartDto, ShotClockCommandDto, TableMode } from './league.dto';
+import type { LiveClockDto, LiveCorrectionDto, LiveParticipationDto, LiveEventDto, LiveStartDto, ShotClockCommandDto, TableMode } from './league.dto';
 
 type Database = Kysely<DB> | Transaction<DB>;
 export const SCORER_MOVED = 'This game is being scored on another device.';
@@ -147,6 +147,7 @@ export class LiveService {
     const sides = [game.home_season_team_id, game.away_season_team_id];
     const rosters = await tx.selectFrom('league.rosters').select(['id', 'season_team_id']).where('season_team_id', 'in', sides.filter((id): id is string => !!id)).execute();
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
+    const dnp = new Set((await tx.selectFrom('league.game_participation').select('roster_id').where('game_id', '=', gameId).where('status', '=', 'dnp').execute()).map((row) => row.roster_id));
     const known = new Set((await tx.selectFrom('league.game_events').select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
     let sequence = (await tx.selectFrom('league.game_events').select(sql<number>`coalesce(max(sequence), 0)`.as('last')).where('game_id', '=', gameId).executeTakeFirstOrThrow()).last;
     const fouls = new Map((await tx.selectFrom('league.game_events').select(['roster_id', sql<number>`count(*)::int`.as('count')]).where('game_id', '=', gameId)
@@ -159,6 +160,8 @@ export class LiveService {
       if (!playerKind && event.rosterId) throw new BadRequestException('A timeout belongs to the team, not a player');
       if ((event.kind === 'points') !== (event.points !== undefined && event.points !== null)) throw new BadRequestException('Points must be 1, 2 or 3 for a scoring play');
       if (playerKind) {
+        if (dnp.has(event.rosterId!)) throw new BadRequestException('Mark this player as played before recording statistics.');
+        await this.markPlayed(tx, gameId, event.rosterId!, user);
         const count = fouls.get(event.rosterId!) ?? 0;
         if (count >= FOUL_LIMIT) throw new BadRequestException('This player has fouled out, so no more plays can be recorded for them');
         if (event.kind === 'foul') fouls.set(event.rosterId!, count + 1);
@@ -179,6 +182,87 @@ export class LiveService {
     if (!event.voided_at) await tx.updateTable('league.game_events').set({ voided_at: new Date(), voided_by_user_id: user }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
   }); return this.snapshot(gameId); }
+
+  private async markPlayed(tx: Transaction<DB>, gameId: string, rosterId: string, user: string) {
+    await tx.insertInto('league.game_participation').values({ game_id: gameId, roster_id: rosterId, status: 'played', updated_by_user_id: user })
+      .onConflict((c) => c.columns(['game_id', 'roster_id']).doUpdateSet({ status: 'played', updated_by_user_id: user, updated_at: new Date() })).execute();
+  }
+
+  async participation(user: string, gameId: string, dto: LiveParticipationDto) { await this.db.transaction().execute(async (tx) => {
+    const game = await this.writable(user, gameId, tx);
+    const state = await this.liveState(tx, gameId, dto.deviceId);
+    if (state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
+    const roster = await tx.selectFrom('league.rosters').select('season_team_id').where('id', '=', dto.rosterId).executeTakeFirst();
+    if (!roster || ![game.home_season_team_id, game.away_season_team_id].includes(roster.season_team_id)) throw new BadRequestException('Choose a player from this game.');
+    if (dto.status !== 'played') {
+      const play = await tx.selectFrom('league.game_events').select('id').where('game_id', '=', gameId).where('roster_id', '=', dto.rosterId).where('voided_at', 'is', null).executeTakeFirst();
+      if (play) throw new BadRequestException('Correct or undo this player\'s statistics before changing participation.');
+    }
+    if (dto.status === 'unmarked') await tx.deleteFrom('league.game_participation').where('game_id', '=', gameId).where('roster_id', '=', dto.rosterId).execute();
+    else await tx.insertInto('league.game_participation').values({ game_id: gameId, roster_id: dto.rosterId, status: dto.status, updated_by_user_id: user })
+      .onConflict((c) => c.columns(['game_id', 'roster_id']).doUpdateSet({ status: dto.status, updated_by_user_id: user, updated_at: new Date() })).execute();
+    await this.bump(tx, gameId);
+  }); return this.snapshot(gameId); }
+
+  async correct(user: string, gameId: string, eventId: string, dto: LiveCorrectionDto) { await this.db.transaction().execute(async (tx) => {
+    const game = await this.writable(user, gameId, tx);
+    const state = await this.liveState(tx, gameId, dto.deviceId);
+    if (state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
+    const original = await tx.selectFrom('league.game_events').selectAll().where('id', '=', eventId).where('game_id', '=', gameId).executeTakeFirst();
+    if (!original) throw new NotFoundException();
+    const event = dto.event;
+    if (event.id !== eventId) throw new BadRequestException('The play ID cannot change.');
+    const after = { kind: event.kind, points: event.points ?? null, seasonTeamId: event.seasonTeamId, rosterId: event.rosterId ?? null, period: event.period, clockMs: event.clockMs ?? null };
+    const reason = dto.reason?.trim() || null;
+    const duplicate = await tx.selectFrom('league.game_event_corrections').selectAll().where('id', '=', dto.commandId).executeTakeFirst();
+    if (duplicate) {
+      const saved = duplicate.after_value as typeof after;
+      if (duplicate.event_id !== eventId || duplicate.corrected_by_user_id !== user || duplicate.revision !== dto.expectedRevision + 1 || duplicate.reason !== reason ||
+        Object.keys(after).some((key) => saved[key as keyof typeof after] !== after[key as keyof typeof after])) throw new ConflictException('Correction ID already used.');
+      return;
+    }
+    if (original.voided_at || original.kind === 'period_end') throw new ConflictException('This play cannot be corrected.');
+    if (original.revision !== dto.expectedRevision) throw new ConflictException('This play changed. Refresh its history before correcting it.');
+    if (![game.home_season_team_id, game.away_season_team_id].includes(event.seasonTeamId)) throw new BadRequestException('Choose a team from this game.');
+    if (event.period > state.period || (event.clockMs ?? 0) > this.periodLength(state, event.period)) throw new BadRequestException('Choose a valid period and time remaining.');
+    if ((event.kind === 'points') !== (event.points !== undefined && event.points !== null)) throw new BadRequestException('Only a scoring play has points.');
+    if (event.kind === 'timeout') {
+      if (event.rosterId) throw new BadRequestException('A timeout belongs to the team.');
+    } else {
+      const roster = event.rosterId && await tx.selectFrom('league.rosters').select('season_team_id').where('id', '=', event.rosterId).executeTakeFirst();
+      if (!roster || roster.season_team_id !== event.seasonTeamId) throw new BadRequestException('Choose a player from that team.');
+      const participation = await tx.selectFrom('league.game_participation').select('status').where('game_id', '=', gameId).where('roster_id', '=', event.rosterId!).executeTakeFirst();
+      if (participation?.status === 'dnp') throw new BadRequestException('Mark this player as played before recording statistics.');
+      if (event.kind === 'foul') {
+        const fouls = await tx.selectFrom('league.game_events').select(sql<number>`count(*)::int`.as('count')).where('game_id', '=', gameId)
+          .where('id', '!=', eventId).where('roster_id', '=', event.rosterId!).where('kind', '=', 'foul').where('voided_at', 'is', null).executeTakeFirstOrThrow();
+        if (fouls.count >= FOUL_LIMIT) throw new BadRequestException('This player already has five fouls.');
+      }
+      await this.markPlayed(tx, gameId, event.rosterId!, user);
+    }
+    const before = { kind: original.kind, points: original.points, seasonTeamId: original.season_team_id, rosterId: original.roster_id, period: original.period, clockMs: original.clock_ms };
+    await tx.insertInto('league.game_event_corrections').values({ id: dto.commandId, event_id: eventId, revision: original.revision + 1, before_value: before,
+      after_value: after, reason, corrected_by_user_id: user }).execute();
+    await tx.updateTable('league.game_events').set({ kind: after.kind, points: after.points, season_team_id: after.seasonTeamId, roster_id: after.rosterId,
+      period: after.period, clock_ms: after.clockMs, revision: original.revision + 1 }).where('id', '=', eventId).execute();
+    await this.bump(tx, gameId);
+  }); return this.snapshot(gameId); }
+
+  async history(user: string, gameId: string) {
+    await this.access(user, gameId, this.db);
+    const [events, corrections] = await Promise.all([
+      this.db.selectFrom('league.game_events as e').leftJoin('league.rosters as r', 'r.id', 'e.roster_id').leftJoin('league.players as p', 'p.id', 'r.player_id')
+        .selectAll('e').select(['p.first_name', 'p.last_name']).where('e.game_id', '=', gameId).orderBy('e.sequence', 'desc').execute(),
+      this.db.selectFrom('league.game_event_corrections as c').innerJoin('league.game_events as e', 'e.id', 'c.event_id').leftJoin('auth.users as u', 'u.id', 'c.corrected_by_user_id')
+        .selectAll('c').select('u.name').where('e.game_id', '=', gameId).orderBy('c.revision').execute(),
+    ]);
+    return events.map((event) => ({ id: event.id, sequence: event.sequence, revision: event.revision, kind: event.kind, points: event.points,
+      seasonTeamId: event.season_team_id, rosterId: event.roster_id, player: event.first_name ? `${event.first_name} ${event.last_name}` : null,
+      period: event.period, clockMs: event.clock_ms, voided: !!event.voided_at,
+      corrections: corrections.filter((c) => c.event_id === event.id).map((c) => ({ id: c.id, revision: c.revision, before: c.before_value, after: c.after_value,
+        reason: c.reason, by: c.name?.trim() || 'Scorekeeper', at: c.corrected_at })),
+    }));
+  }
 
   // The clock holder's reading at the given moment is stored as the official time. Changes must arrive in order, and
   // stopping the game clock also freezes the shot clock at that moment, replaying shot-clock history if needed.
@@ -265,7 +349,7 @@ export class LiveService {
     const current = await this.snapshot(gameId, tx);
     if (current.home.score === current.away.score) throw new BadRequestException('The score is tied. Start overtime to decide the game.');
     await tx.deleteFrom('league.player_game_stats').where('game_id', '=', gameId).execute();
-    const lines = [...current.home.players, ...current.away.players].filter((line) => line.points + line.rebounds + line.assists + line.steals + line.blocks + line.turnovers + line.fouls > 0);
+    const lines = [...current.home.players, ...current.away.players].filter((line) => line.participation === 'played');
     const best = bestPlayer((current.home.score > current.away.score ? current.home : current.away).players);
     if (lines.length) await tx.insertInto('league.player_game_stats').values(lines.map((line) => ({ game_id: gameId, roster_id: line.rosterId, points: line.points, rebounds: line.rebounds,
       assists: line.assists, steals: line.steals, blocks: line.blocks, turnovers: line.turnovers, fouls: line.fouls, best_player: line.rosterId === best?.rosterId }))).execute();

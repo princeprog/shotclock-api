@@ -275,6 +275,16 @@ export class LiveEventDto {
 export class LiveEventsDto extends LiveDeviceDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => LiveEventDto) events!: LiveEventDto[];
 }
+export class LiveParticipationDto extends LiveDeviceDto {
+  @IsUUID() rosterId!: string;
+  @IsIn(['played', 'dnp', 'unmarked']) status!: 'played' | 'dnp' | 'unmarked';
+}
+export class LiveCorrectionDto extends LiveDeviceDto {
+  @IsUUID() commandId!: string;
+  @IsInt() @Min(0) expectedRevision!: number;
+  @IsDefined() @ValidateNested() @Type(() => LiveEventDto) event!: LiveEventDto;
+  @IsOptional() @IsString() @MaxLength(240) reason?: string;
+}
 export class LiveClockDto extends LiveDeviceDto {
   @IsDefined() @IsInt() @Min(1) declare epoch: number;
   @IsBoolean() running!: boolean;
