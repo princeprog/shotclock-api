@@ -237,6 +237,8 @@ export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
   @IsOptional() @IsInt() @Min(1) epoch?: number;
 }
+export const TABLE_MODES = ['solo', 'split'] as const;
+export type TableMode = (typeof TABLE_MODES)[number];
 export class LiveStartDto extends LiveDeviceDto {
   @IsInt() @Min(1) @Max(8) periodCount!: number;
   @IsInt() @Min(1) @Max(30) periodMinutes!: number;
@@ -245,6 +247,7 @@ export class LiveStartDto extends LiveDeviceDto {
   @IsOptional() @IsBoolean() shotClockEnabled?: boolean;
   @IsOptional() @IsInt() @Min(1) @Max(120) shotClockFullSeconds?: number;
   @IsOptional() @IsInt() @Min(1) @Max(120) shotClockShortSeconds?: number;
+  @IsOptional() @IsIn(TABLE_MODES) tableMode?: TableMode;
 }
 export class ShotClockCommandDto {
   @IsUUID() deviceId!: string;
@@ -255,16 +258,9 @@ export class ShotClockCommandDto {
   @IsBoolean() visible!: boolean;
   @IsDateString({ strict: true }) at!: string;
 }
-export class ShotClockModeDto extends LiveDeviceDto {
-  @IsDefined() @IsInt() @Min(1) declare epoch: number;
-  @IsIn(['single', 'dual']) mode!: 'single' | 'dual';
-}
-export class ShotClockClaimDto extends LiveDeviceDto {
-  @IsDefined() @IsInt() @Min(1) declare epoch: number;
-}
-export class ShotClockHeartbeatDto {
+export class TableModeDto {
   @IsUUID() deviceId!: string;
-  @IsInt() @Min(1) epoch!: number;
+  @IsIn(TABLE_MODES) mode!: TableMode;
 }
 export class LiveEventDto {
   @IsUUID() id!: string;
@@ -280,6 +276,7 @@ export class LiveEventsDto extends LiveDeviceDto {
   @IsArray() @ArrayNotEmpty() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => LiveEventDto) events!: LiveEventDto[];
 }
 export class LiveClockDto extends LiveDeviceDto {
+  @IsDefined() @IsInt() @Min(1) declare epoch: number;
   @IsBoolean() running!: boolean;
   @IsInt() @Min(0) @Max(3_600_000) remainingMs!: number;
   @IsDateString({ strict: true }) at!: string;

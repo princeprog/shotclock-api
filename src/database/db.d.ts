@@ -117,8 +117,13 @@ export interface LeagueGameEvents {
 
 export interface LeagueGameLiveStates {
   bonus_fouls: number;
+  clock_changed_at: Timestamp | null;
+  clock_device_id: string | null;
+  clock_epoch: Generated<number>;
   clock_remaining_ms: number;
   clock_running_since: Timestamp | null;
+  clock_seen_at: Timestamp | null;
+  clock_user_id: string | null;
   finished_at: Timestamp | null;
   game_id: string;
   overtime_minutes: number;
@@ -126,9 +131,11 @@ export interface LeagueGameLiveStates {
   period_count: number;
   period_minutes: number;
   scorer_device_id: string | null;
+  scorer_seen_at: Timestamp | null;
   scorer_user_id: string | null;
   started_at: Generated<Timestamp>;
   started_by_user_id: string | null;
+  table_mode: Generated<string>;
   updated_at: Generated<Timestamp>;
   version: Generated<number>;
 }
@@ -191,19 +198,11 @@ export interface LeagueGameShotClockHistory {
 }
 
 export interface LeagueGameShotClocks {
-  epoch: Generated<number>;
   full_seconds: number;
   game_id: string;
-  last_game_clock_at: Timestamp | null;
   last_shot_at: Timestamp | null;
-  mode: Generated<string>;
-  operator_device_id: string | null;
-  operator_lease_until: Timestamp | null;
-  operator_user_id: string | null;
   remaining_ms: number;
   running_since: Timestamp | null;
-  scorer_epoch: Generated<number>;
-  scorer_lease_until: Timestamp | null;
   short_seconds: number;
   visible: Generated<boolean>;
 }
