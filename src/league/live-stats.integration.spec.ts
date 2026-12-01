@@ -117,4 +117,29 @@ databaseTests('participation and audited corrections', () => {
     await post(`${path}/events/${play.id}/correct`, body).expect(400);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][1], status: 'played' }).expect(400);
   });
+  it('corrects fouls and older plays, moves period totals, and keeps the final appearance through reopening', async () => {
+    const foulEvents = Array.from({ length: 5 }, () => event({ kind: 'foul', points: undefined }));
+    await post(`${path}/events`, { deviceId: device, events: foulEvents }).expect(201);
+    const corrected = (await post(`${path}/events/${foulEvents[0].id}/correct`, { deviceId: device, commandId: randomUUID(), expectedRevision: 0, event: { ...foulEvents[0], kind: 'assist' } }).expect(201)).body;
+    expect(corrected.home.players[0]).toMatchObject({ fouls: 4, assists: 1 });
+    const basket = event();
+    await post(`${path}/events`, { deviceId: device, events: [basket, ...Array.from({ length: 31 }, () => event({ kind: 'rebound', points: undefined, rosterId: roster[0][1] }))] }).expect(201);
+    // Simulate a later period to exercise historical correction without changing the clock.
+    await app.get(DatabaseService).db.updateTable('league.game_live_states').set({ period: 2 }).where('game_id', '=', gameId).execute();
+    const moved = (await post(`${path}/events/${basket.id}/correct`, { deviceId: device, commandId: randomUUID(), expectedRevision: 0, event: { ...basket, period: 2, clockMs: 299900 } }).expect(201)).body;
+    expect(moved.periodScores).toEqual([{ period: 1, home: 0, away: 0 }, { period: 2, home: 2, away: 0 }]);
+    const history = (await get(`${path}/events`).expect(200)).body;
+    expect(history).toHaveLength(37);
+    expect(history.find((play: { id: string }) => play.id === basket.id)).toMatchObject({ period: 2, revision: 1 });
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][2], status: 'played' }).expect(201);
+    await post(`${path}/finish`, { deviceId: device }).expect(201);
+    await post(`${path}/reopen`, {}).expect(201);
+    const reopened = (await get(path).expect(200)).body;
+    expect(reopened.home.players[2]).toMatchObject({ participation: 'played', points: 0 });
+    await post(`${path}/claim`, { deviceId: device }).expect(201);
+    await post(`${path}/finish`, { deviceId: device }).expect(201);
+    const stats = await app.get(DatabaseService).db.selectFrom('league.player_game_stats').selectAll().where('game_id', '=', gameId).execute();
+    expect(stats).toHaveLength(3);
+  });
+
 });
