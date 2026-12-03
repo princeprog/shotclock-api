@@ -87,7 +87,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     expect((await post(`${live}/events/${three.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201)).body.home.score).toBe(0);
 
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
-    const claimed = (await post(`${live}/claim`, { deviceId: deviceB }).expect(201)).body;
+    await post(`${live}/claim`, { deviceId: deviceB }).expect(201);
     await post(`${live}/events`, { deviceId: deviceA, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
 
     // Legacy running clocks must never block period advancement after the controls retire.
