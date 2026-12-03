@@ -235,32 +235,12 @@ export class InvitationTokenDto {
 
 export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
-  @IsOptional() @IsInt() @Min(1) epoch?: number;
 }
-export const TABLE_MODES = ['solo', 'split'] as const;
-export type TableMode = (typeof TABLE_MODES)[number];
 export class LiveStartDto extends LiveDeviceDto {
   @IsInt() @Min(1) @Max(8) periodCount!: number;
   @IsInt() @Min(1) @Max(30) periodMinutes!: number;
   @IsInt() @Min(1) @Max(15) overtimeMinutes!: number;
   @IsInt() @Min(1) @Max(10) bonusFouls!: number;
-  @IsOptional() @IsBoolean() shotClockEnabled?: boolean;
-  @IsOptional() @IsInt() @Min(1) @Max(120) shotClockFullSeconds?: number;
-  @IsOptional() @IsInt() @Min(1) @Max(120) shotClockShortSeconds?: number;
-  @IsOptional() @IsIn(TABLE_MODES) tableMode?: TableMode;
-}
-export class ShotClockCommandDto {
-  @IsUUID() deviceId!: string;
-  @IsUUID() commandId!: string;
-  @IsInt() @Min(1) epoch!: number;
-  @IsInt() @Min(0) @Max(120000) remainingMs!: number;
-  @IsBoolean() running!: boolean;
-  @IsBoolean() visible!: boolean;
-  @IsDateString({ strict: true }) at!: string;
-}
-export class TableModeDto {
-  @IsUUID() deviceId!: string;
-  @IsIn(TABLE_MODES) mode!: TableMode;
 }
 export class LiveEventDto {
   @IsUUID() id!: string;
@@ -285,10 +265,3 @@ export class LiveCorrectionDto extends LiveDeviceDto {
   @IsDefined() @ValidateNested() @Type(() => LiveEventDto) event!: LiveEventDto;
   @IsOptional() @IsString() @MaxLength(240) reason?: string;
 }
-export class LiveClockDto extends LiveDeviceDto {
-  @IsDefined() @IsInt() @Min(1) declare epoch: number;
-  @IsBoolean() running!: boolean;
-  @IsInt() @Min(0) @Max(3_600_000) remainingMs!: number;
-  @IsDateString({ strict: true }) at!: string;
-}
-
