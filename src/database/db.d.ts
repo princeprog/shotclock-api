@@ -97,6 +97,17 @@ export interface LeagueDivisionSchedules {
   third_place: boolean;
 }
 
+export interface LeagueGameEventCorrections {
+  after_value: Json;
+  before_value: Json;
+  corrected_at: Generated<Timestamp>;
+  corrected_by_user_id: string | null;
+  event_id: string;
+  id: string;
+  reason: string | null;
+  revision: number;
+}
+
 export interface LeagueGameEvents {
   client_recorded_at: Timestamp | null;
   clock_ms: number | null;
@@ -108,6 +119,7 @@ export interface LeagueGameEvents {
   period: number;
   points: number | null;
   recorded_by_user_id: string | null;
+  revision: Generated<number>;
   roster_id: string | null;
   season_team_id: string | null;
   sequence: number;
@@ -138,6 +150,14 @@ export interface LeagueGameLiveStates {
   table_mode: Generated<string>;
   updated_at: Generated<Timestamp>;
   version: Generated<number>;
+}
+
+export interface LeagueGameParticipation {
+  game_id: string;
+  roster_id: string;
+  status: string;
+  updated_at: Generated<Timestamp>;
+  updated_by_user_id: string | null;
 }
 
 export interface LeagueGames {
@@ -350,8 +370,10 @@ export interface DB {
   "auth.users": AuthUsers;
   "league.division_schedules": LeagueDivisionSchedules;
   "league.divisions": LeagueDivisions;
+  "league.game_event_corrections": LeagueGameEventCorrections;
   "league.game_events": LeagueGameEvents;
   "league.game_live_states": LeagueGameLiveStates;
+  "league.game_participation": LeagueGameParticipation;
   "league.game_schedule_changes": LeagueGameScheduleChanges;
   "league.game_shot_clock_commands": LeagueGameShotClockCommands;
   "league.game_shot_clock_history": LeagueGameShotClockHistory;

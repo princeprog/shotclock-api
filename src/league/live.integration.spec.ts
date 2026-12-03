@@ -66,7 +66,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
 
     expect((await get(live, keeper.auth).expect(200)).body).toMatchObject({ status: 'scheduled', live: false, format: { periodCount: 4, periodMinutes: 10 } });
     const started = (await post(`${live}/start`, { deviceId: deviceA, ...format }, keeper.auth).expect(201)).body;
-    expect(started).toMatchObject({ status: 'live', period: 1, clock: { remainingMs: 600000, running: false }, home: { score: 0, players: [expect.objectContaining({ jersey: 4 }), expect.objectContaining({ jersey: 5 })] } });
+    expect(started).toMatchObject({ status: 'live', period: 1, clock: null, home: { score: 0, players: [expect.objectContaining({ jersey: 4 }), expect.objectContaining({ jersey: 5 })] } });
     await post(`${live}/start`, { deviceId: deviceB, ...format }, keeper.auth).expect(409);
     await post(`/games/${game.id}/score`, { homeScore: 1, awayScore: 0 }).expect(400);
     await request(app.getHttpServer()).patch(`/league/games/${game.id}`).set('Authorization', owner.auth).send({ scheduledAt: new Date().toISOString() }).expect(400);
@@ -87,19 +87,17 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     expect((await post(`${live}/events/${three.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201)).body.home.score).toBe(0);
 
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
-    const claimed = (await post(`${live}/claim`, { deviceId: deviceB }).expect(201)).body;
+    await post(`${live}/claim`, { deviceId: deviceB }).expect(201);
     await post(`${live}/events`, { deviceId: deviceA, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
 
-    const clock = (running: boolean, remainingMs: number) => post(`${live}/clock`, { deviceId: deviceB, epoch: claimed.table.clockEpoch, running, remainingMs, at: new Date().toISOString() });
-    expect((await clock(true, 400000).expect(201)).body.clock.running).toBe(true);
-    await post(`${live}/period`, { deviceId: deviceB }).expect(400);
-    await clock(false, 0).expect(201);
+    // Legacy running clocks must never block period advancement after the controls retire.
+    await db.updateTable('league.game_live_states').set({ clock_running_since: new Date(), table_mode: 'split', clock_device_id: deviceA }).where('game_id', '=', game.id).execute();
     const second = (await post(`${live}/period`, { deviceId: deviceB }).expect(201)).body;
-    expect(second).toMatchObject({ period: 2, clock: { remainingMs: 600000 }, away: { teamFouls: 0 } });
+    expect(second).toMatchObject({ period: 2, clock: null, away: { teamFouls: 0 } });
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', hawks.id, roster[hawks.id][1], { points: 2, period: 2 })] }).expect(201);
     await post(`${live}/finish`, { deviceId: deviceB }).expect(400);
     const overtime = (await post(`${live}/period`, { deviceId: deviceB }).expect(201)).body;
-    expect(overtime).toMatchObject({ period: 3, clock: { remainingMs: 300000 } });
+    expect(overtime).toMatchObject({ period: 3, clock: null });
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', owls.id, roster[owls.id][1], { points: 1, period: 3 }), play('rebound', owls.id, roster[owls.id][1], { period: 3 })] }).expect(201);
     await post(`${live}/period`, { deviceId: deviceB }).expect(400);
     const finished = (await post(`${live}/finish`, { deviceId: deviceB }).expect(201)).body;
@@ -110,7 +108,8 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const stats = await db.selectFrom('league.player_game_stats').selectAll().where('game_id', '=', game.id).execute();
     expect(stats.filter((row) => row.best_player).map((row) => row.roster_id)).toEqual([roster[owls.id][0]]);
     expect(stats.find((row) => row.roster_id === roster[owls.id][1])).toMatchObject({ points: 1, rebounds: 1, fouls: 1 });
-    expect(stats.find((row) => row.roster_id === roster[hawks.id][0])).toBeUndefined();
+    // Undo removes the statistic, not the recorded appearance.
+    expect(stats.find((row) => row.roster_id === roster[hawks.id][0])).toMatchObject({ points: 0, rebounds: 0, fouls: 0 });
     expect((await get(`/seasons/${season.id}/standings`).expect(200)).body[0]).toMatchObject({ id: owls.id, wins: 1 });
     await post(`/games/${game.id}/forfeit`, { forfeitingTeamId: hawks.id }).expect(400);
 
@@ -127,93 +126,23 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const leaders = (await get(`/seasons/${season.id}/dashboard`).expect(200)).body.leaders;
     expect(leaders.points[0]).toMatchObject({ rosterId: roster[hawks.id][0], perGame: 3, teamName: 'Hawks', games: 1 });
     expect(leaders.rebounds).toEqual([expect.objectContaining({ rosterId: roster[owls.id][1], perGame: 1 })]);
-    // A separate game runs a shot clock on a one-person table, then hands both clocks to a clock operator.
-    expect(started.shotClock).toBeNull();
-    expect(started.table).toMatchObject({ mode: 'solo', clockOperator: null });
-    const newGame = async () => (await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow()).id;
-    const shotLive = `/games/${await newGame()}/live`;
-    const tick = (device: string, epoch: number, running: boolean, remainingMs: number, at: number) => post(`${shotLive}/clock`, { deviceId: device, epoch, running, remainingMs, at: new Date(at).toISOString() });
-    const shotCmd = (device: string, epoch: number, remainingMs: number, running: boolean, at: number, visible = true) =>
-      post(`${shotLive}/shot-clock`, { deviceId: device, commandId: randomUUID(), epoch, remainingMs, running, visible, at: new Date(at).toISOString() });
-    await post(`${shotLive}/start`, { deviceId: deviceA, ...format, shotClockEnabled: true, shotClockFullSeconds: 0 }).expect(400);
-    await post(`${shotLive}/start`, { deviceId: deviceA, ...format, tableMode: 'trio' }).expect(400);
-    let state = (await post(`${shotLive}/start`, { deviceId: deviceA, ...format, shotClockEnabled: true }).expect(201)).body;
-    expect(state.shotClock).toMatchObject({ fullSeconds: 24, shortSeconds: 14, remainingMs: 24000, running: false, visible: true });
-    expect(state.shotClock).not.toHaveProperty('epoch');
-    expect(state.table).toMatchObject({ mode: 'solo', clockEpoch: expect.any(Number), scorerConnected: true, clockOperator: null });
-    const epoch = state.table.clockEpoch;
-    const cmd = { deviceId: deviceA, commandId: randomUUID(), epoch, remainingMs: 20000, running: true, visible: true, at: new Date(Date.now() - 5000).toISOString() };
-    await post(`${shotLive}/shot-clock`, cmd).expect(400);
-    await post(`${shotLive}/clock`, { deviceId: deviceA, running: true, remainingMs: 500000, at: new Date().toISOString() }).expect(409);
-    await tick(deviceA, epoch, true, 500000, Date.now() - 10000).expect(201);
-    await post(`${shotLive}/shot-clock`, cmd).expect(201);
-    await post(`${shotLive}/shot-clock`, cmd).expect(201);
-    const shot = (await tick(deviceA, epoch, false, 495000, Date.now() - 3000).expect(201)).body.shotClock;
-    expect(shot.running).toBe(false);
-    expect(shot.remainingMs).toBeGreaterThanOrEqual(17900);
-    expect(shot.remainingMs).toBeLessThanOrEqual(18100);
-    await tick(deviceA, epoch, true, 495000, Date.now() - 4000).expect(409);
-
-    state = (await post(`${shotLive}/table`, { deviceId: deviceA, mode: 'split' }).expect(201)).body;
-    expect(state.table).toMatchObject({ mode: 'split', clockOperator: null });
-    expect(state.table.clockEpoch).toBeGreaterThan(epoch);
-    await post(`${shotLive}/table`, { deviceId: deviceB, mode: 'solo' }).expect(409);
-    await tick(deviceA, state.table.clockEpoch, true, 495000, Date.now()).expect(409);
-    await post(`${shotLive}/clock/claim`, { deviceId: deviceA }).expect(409);
-    state = (await post(`${shotLive}/clock/claim`, { deviceId: deviceB }).expect(201)).body;
-    expect(state.table.clockOperator).toMatchObject({ deviceId: deviceB, connected: true });
-    expect(state.scorer.deviceId).toBe(deviceA);
-    const clockEpoch = state.table.clockEpoch;
-    expect((await post(`${shotLive}/heartbeat`, { deviceId: deviceA }).expect(201)).body).toEqual({ ok: true });
-    await post(`${shotLive}/heartbeat`, { deviceId: deviceB }).expect(201);
-    await post(`${shotLive}/heartbeat`, { deviceId: randomUUID() }).expect(409);
-    await post(`${shotLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, roster[hawks.id][0])] }).expect(201);
-    await post(`${shotLive}/events`, { deviceId: deviceB, events: [play('rebound', hawks.id, roster[hawks.id][0])] }).expect(409);
-
-    const timeline = Date.now();
-    await tick(deviceB, clockEpoch, true, 400000, timeline - 1000).expect(201);
-    await shotCmd(deviceB, clockEpoch, 12000, true, timeline - 700).expect(201);
-    await shotCmd(deviceB, clockEpoch, 5000, true, timeline - 300, false).expect(201);
-    await post(`${shotLive}/period`, { deviceId: deviceA }).expect(400);
-    const replayed = (await tick(deviceB, clockEpoch, false, 399500, timeline - 500).expect(201)).body;
-    expect(replayed.shotClock).toMatchObject({ remainingMs: 11800, running: false, visible: true });
-    expect(replayed.table.clockEpoch).toBe(clockEpoch + 1);
-    await shotCmd(deviceB, clockEpoch, 5000, true, Date.now()).expect(409);
-    await shotCmd(deviceB, replayed.table.clockEpoch, 11000, false, timeline - 400).expect(201);
-    const publicState = await liveSnapshot(db, replayed.gameId, false);
-    expect(publicState.table).toBeNull();
-    expect(publicState.scorer).toBeNull();
-
-    const periodTwo = (await post(`${shotLive}/period`, { deviceId: deviceA }).expect(201)).body;
-    expect(periodTwo.shotClock).toMatchObject({ remainingMs: 24000, running: false });
-    expect(periodTwo.table).toMatchObject({ mode: 'split', clockOperator: { deviceId: deviceB }, clockEpoch: replayed.table.clockEpoch + 1 });
-    const takeover = (await post(`${shotLive}/claim`, { deviceId: deviceB }).expect(201)).body;
-    expect(takeover).toMatchObject({ scorer: { deviceId: deviceB }, table: { mode: 'split', clockOperator: null } });
-    await post(`${shotLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, roster[hawks.id][0], { period: 2 })] }).expect(409);
-    await post(`${shotLive}/claim`, { deviceId: deviceA }).expect(201);
-    await post(`${shotLive}/clock/claim`, { deviceId: deviceB }).expect(201);
-    const solo = (await post(`${shotLive}/table`, { deviceId: deviceA, mode: 'solo' }).expect(201)).body;
-    expect(solo.table).toMatchObject({ mode: 'solo', clockOperator: null });
-    await tick(deviceB, solo.table.clockEpoch, true, 400000, Date.now()).expect(409);
-    await post(`${shotLive}/clock/claim`, { deviceId: deviceB }).expect(400);
-    await post(`${shotLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, roster[hawks.id][0], { period: 2, points: 2 })] }).expect(201);
-    expect((await post(`${shotLive}/finish`, { deviceId: deviceA }).expect(201)).body.shotClock.running).toBe(false);
-    await post(`${shotLive}/heartbeat`, { deviceId: deviceA }).expect(400);
-    const reopened = (await post(`${shotLive}/reopen`, {}).expect(201)).body;
-    expect(reopened).toMatchObject({ scorer: null, shotClock: { running: false }, table: { mode: 'solo', clockOperator: null } });
-    const reacquired = (await post(`${shotLive}/claim`, { deviceId: deviceA }).expect(201)).body;
-    await tick(deviceA, reacquired.table.clockEpoch, true, 10000, Date.now() + 5000).expect(201);
-
-    // A two-person table works without a shot clock too.
-    const splitLive = `/games/${await newGame()}/live`;
-    const split = (await post(`${splitLive}/start`, { deviceId: deviceA, ...format, tableMode: 'split' }).expect(201)).body;
-    expect(split).toMatchObject({ shotClock: null, table: { mode: 'split', clockOperator: null } });
-    const operator = (await post(`${splitLive}/clock/claim`, { deviceId: deviceB }).expect(201)).body;
-    await post(`${splitLive}/clock`, { deviceId: deviceB, epoch: operator.table.clockEpoch, running: true, remainingMs: 600000, at: new Date().toISOString() }).expect(201);
-    await post(`${splitLive}/shot-clock`, { deviceId: deviceB, commandId: randomUUID(), epoch: operator.table.clockEpoch, remainingMs: 1000, running: false, visible: true, at: new Date().toISOString() }).expect(400);
-    const games = (await get('/scorekeeping/games').expect(200)).body.games;
-
-    // A fifth personal foul disqualifies the player until a foul is undone.
+    // Retired endpoints reject old clients, while legacy split-table games still support stats.
+    for (const action of ['clock', 'clock/claim', 'shot-clock', 'table', 'heartbeat']) {
+      await post(`${live}/${action}`, { deviceId: deviceA }).expect(404);
+    }
+    const legacy = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
+    const splitLive = `/games/${legacy.id}/live`;
+    await post(`${splitLive}/start`, { deviceId: deviceA, ...format, tableMode: 'split' }).expect(400);
+    await post(`${splitLive}/start`, { deviceId: deviceA, ...format, shotClockEnabled: true }).expect(400);
+    await post(`${splitLive}/start`, { deviceId: deviceA, ...format }).expect(201);
+    await db.updateTable('league.game_live_states').set({ table_mode: 'split', clock_device_id: deviceB, clock_user_id: (await db.selectFrom('league.organizations').select('owner_user_id').where('id', '=', org.id).executeTakeFirstOrThrow()).owner_user_id, clock_running_since: new Date() }).where('game_id', '=', legacy.id).execute();
+    await db.insertInto('league.game_shot_clocks').values({ game_id: legacy.id, full_seconds: 24, short_seconds: 14, remaining_ms: 24000, running_since: new Date() }).execute();
+    expect((await get(splitLive).expect(200)).body).toMatchObject({ clock: null, shotClock: null, table: null });
+    expect(await liveSnapshot(db, legacy.id, false)).toMatchObject({ clock: null, shotClock: null, table: null, scorer: null });
+    await post(`${splitLive}/events`, { deviceId: deviceB, events: [play('rebound', hawks.id, roster[hawks.id][0])] }).expect(409);
+    const untimed = { ...play('points', hawks.id, roster[hawks.id][0], { points: 2 }), clockMs: null };
+    const recorded = (await post(`${splitLive}/events`, { deviceId: deviceA, events: [untimed] }).expect(201)).body;
+    expect(recorded.plays[0]).toMatchObject({ id: untimed.id, clockMs: null });
     const fouler = roster[hawks.id][1];
     const fourFouls = Array.from({ length: 4 }, () => play('foul', hawks.id, fouler));
     await post(`${splitLive}/events`, { deviceId: deviceA, events: fourFouls }).expect(201);
@@ -224,8 +153,10 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, undefined)] }).expect(201);
     await post(`${splitLive}/events/${fifth.id}/void`, { deviceId: deviceA }).expect(201);
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, fouler)] }).expect(201);
-    expect(games.find((item: { id: string }) => `/games/${item.id}/live` === splitLive)).toMatchObject({ table_mode: 'split' });
 
+    await post(`${splitLive}/period`, { deviceId: deviceA }).expect(201);
+    await db.updateTable('league.game_live_states').set({ clock_running_since: new Date() }).where('game_id', '=', legacy.id).execute();
+    expect((await post(`${splitLive}/finish`, { deviceId: deviceA }).expect(201)).body.status).toBe('completed');
     await post(`/seasons/${season.id}/status`, { status: 'draft' }).expect(400);
   });
 });
