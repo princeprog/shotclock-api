@@ -1,3 +1,7 @@
+import { Delete, Sse } from '@nestjs/common';
+import { from, switchMap } from 'rxjs';
+import { LiveStreamService } from '../public/live-stream.service';
+import { VenueService } from '../public/venue.service';
 import { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards, UseInterceptors } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
@@ -10,9 +14,25 @@ import { LiveService } from './live.service';
 @UseGuards(LeagueRateLimitGuard)
 @UseInterceptors(PublicRevalidationInterceptor)
 export class LiveController {
-  constructor(private readonly auth: AuthService, private readonly live: LiveService) {}
+  constructor(private readonly venue:VenueService,private readonly streams:LiveStreamService,private readonly auth: AuthService, private readonly live: LiveService) {}
   private async user(header?: string) { return (await this.auth.me(header)).user.id; }
   @Get() async get(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.live.get(await this.user(h), id); }
+  @Sse('stream') stream(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string){
+    const check=async()=>this.live.authorize(await this.user(h),id);
+    return from(check()).pipe(switchMap(user=>this.streams.stream(id,'user:'+user,8,check,
+      snapshot=>({version:snapshot.version}))));
+  }
+  @Post('displays') async createDisplay(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string){
+    return this.venue.create(id,await this.user(h));
+  }
+  @Get('displays') async displays(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string){
+    await this.live.authorize(await this.user(h),id);
+    return this.venue.list(id);
+  }
+  @Delete('displays/:grantId') async revoke(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string,@Param('grantId',ParseUUIDPipe) grant:string){
+    await this.live.authorize(await this.user(h),id);
+    return this.venue.revoke(id,grant);
+  }
   @Post('clock/claim') async claimClock(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id:string, @Body() dto:ClaimDto) {
     return this.live.clock(await this.user(h),id,'claim',dto);
   }

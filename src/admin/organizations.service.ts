@@ -28,6 +28,11 @@ export class OrganizationsService {
       )
         throw new ConflictException('The organization status has changed. Refresh and try again.');
       const now = new Date();
+      if (action === 'suspend' || action === 'archive') {
+        await tx.updateTable('league.venue_displays').set({ revoked_at: now }).where('revoked_at','is',null)
+          .where('game_id','in',tx.selectFrom('league.games as g').innerJoin('league.seasons as s','s.id','g.season_id')
+            .innerJoin('league.leagues as l','l.id','s.league_id').select('g.id').where('l.organization_id','=',id)).execute();
+      }
       const update = tx.updateTable('league.organizations').where('id', '=', id).set({ updated_at: now });
       switch (change.action) {
         case 'rename': {

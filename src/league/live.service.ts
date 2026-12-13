@@ -69,6 +69,11 @@ export class LiveService {
 
   snapshot(gameId: string, db: Database = this.db, includeScorer = true) { return liveSnapshot(db, gameId, includeScorer); }
 
+  async authorize(user:string,gameId:string) {
+    await this.access(user,gameId,this.db);
+    return user;
+  }
+
   async get(user: string, gameId: string) {
     await this.access(user, gameId, this.db);
     return this.snapshot(gameId);

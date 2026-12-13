@@ -1,14 +1,14 @@
 import { HttpException, Injectable, Logger, type MessageEvent, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Client } from 'pg';
-import { Observable, Subject } from 'rxjs';
+import { Observable, Subject, concatMap } from 'rxjs';
 import { DatabaseService } from '../database/database.service';
 import { databaseSsl } from '../database/database-ssl';
 import { liveSnapshot } from '../league/live-snapshot';
 
 type Snapshot = Awaited<ReturnType<typeof liveSnapshot>>;
 const TOTAL_STREAMS = 2000;
-const HEARTBEAT_MS = 25_000;
+const HEARTBEAT_MS = 5_000;
 const CLOSE_AFTER_FINAL_MS = 60_000;
 const COALESCE_MS = 250;
 
@@ -71,7 +71,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Sends the game now and after every change, with a keep-alive, and closes a minute after the game is final.
-  stream(gameId: string, clientKey: string, clientLimit: number): Observable<MessageEvent> {
+  stream(gameId: string, clientKey: string, clientLimit: number, verify?: () => Promise<unknown>, project?: (snapshot:Snapshot)=>unknown): Observable<MessageEvent> {
     return new Observable<MessageEvent>((subscriber) => {
       const open = this.perClient.get(clientKey) ?? 0;
       if (this.total >= TOTAL_STREAMS || open >= clientLimit) { subscriber.error(new HttpException('Too many live connections', 429)); return; }
@@ -86,7 +86,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
         if (snapshot.status === 'completed' && !closeTimer) closeTimer = setTimeout(() => subscriber.complete(), CLOSE_AFTER_FINAL_MS);
       };
       const subscription = updates.subscribe(send);
-      const heartbeat = setInterval(() => subscriber.next({ type: 'ping', data: '' }), HEARTBEAT_MS);
+      const heartbeat = setInterval(() => subscriber.next({ type: 'ping', data: String(Date.now()) }), HEARTBEAT_MS);
       liveSnapshot(this.database.db, gameId, false).then(send, (error: unknown) => subscriber.error(error));
       return () => {
         subscription.unsubscribe();
@@ -97,6 +97,9 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
         if (remaining) this.perClient.set(clientKey, remaining); else this.perClient.delete(clientKey);
         if (!updates.observed) this.games.delete(gameId);
       };
-    });
+    }).pipe(concatMap(async event=>{
+      await verify?.();
+      return project && event.type==='snapshot' ? {type:'snapshot',data:project(event.data as Snapshot)} as MessageEvent : event;
+    }));
   }
 }
