@@ -1,5 +1,13 @@
 # Shotclock API
 
+## Optional game clocks
+
+Apply `pnpm migrate:latest` before deploying the API and regenerate database types with `pnpm generate:schema` when developing. Migration `1797142543740_venue_timing` leaves all existing games in statistics-only mode. Retain live scoring grants and grant the runtime role SELECT and INSERT on `league.timing_commands` and SELECT, INSERT and UPDATE on both `league.game_shot_clocks` and `league.venue_displays`.
+
+Deploy the organizer and spectator clients, including their streaming gateways. Set `ENABLE_GAME_TIMING=true` on each API instance to allow timed starts and private display creation. This is off by default. Disable the flag to stop new starts with timing and new grants. Existing timed games stay operable. Keep the schema in place to preserve command history and active games.
+
+Clock commands use a per-game revision, device ownership epoch and idempotency ID. The server stores timestamps and remaining time. Keep instances synchronized and allow unbuffered Server-Sent Events. Use a disposable test database for the live and stream integration suites. The timing rules in `src/league/timers.spec.ts` run without PostgreSQL.
+
 ## Platform administration
 
 Use `pnpm migrate:latest` on a verified development database and regenerate the Kysely types. The migration extends the auth and league schemas. Grant the runtime role SELECT, INSERT and UPDATE on admin_accounts and organization_invitations, SELECT and INSERT on admin_activity_logs, and SELECT, INSERT, UPDATE and DELETE on admin_sessions. Retain the existing application grants.

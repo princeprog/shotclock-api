@@ -1,3 +1,4 @@
+import { operatorOffline } from '../league/clock-state';
 import { HttpException, Injectable, Logger, type MessageEvent, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Client } from 'pg';
@@ -10,7 +11,7 @@ type Snapshot = Awaited<ReturnType<typeof liveSnapshot>>;
 const TOTAL_STREAMS = 2000;
 const HEARTBEAT_MS = 5_000;
 const CLOSE_AFTER_FINAL_MS = 60_000;
-const COALESCE_MS = 250;
+const COALESCE_MS = 75;
 
 // Pushes live game updates to viewers. Live scoring notifies Postgres after each change, so every API instance
 // hears it on one listening connection, reads the game once and sends it to that game's viewers.
@@ -26,9 +27,29 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
   private total = 0;
   constructor(private readonly database: DatabaseService, private readonly config: ConfigService) {}
 
-  onModuleInit() { void this.listen(); }
+  private health?: ReturnType<typeof setInterval>;
+  private readonly lastState = new Map<string,string>();
+  onModuleInit() {
+    void this.listen();
+    this.health=setInterval(()=>void this.checkGames(), HEARTBEAT_MS);
+  }
+  // One query for all active games detects a missing operator or a missed PG notification.
+  private async checkGames(){
+    const games=[...this.games.keys()];
+    if(!games.length || this.stopped)return;
+    try{
+      const rows=await this.database.db.selectFrom('league.game_live_states')
+        .select(['game_id','version','timing_mode','clock_device_id','clock_seen_at']).where('game_id','in',games).execute();
+      for(const s of rows){
+        if(!this.games.has(s.game_id))continue;
+        const signature=s.version+':'+operatorOffline(s);
+        if(this.lastState.get(s.game_id)!==signature)this.changed(s.game_id);
+      }
+    }catch{this.logger.warn('Could not verify live clock presence');}
+  }
   async onModuleDestroy() {
     this.stopped = true;
+    clearInterval(this.health);
     for (const timer of this.pending.values()) clearTimeout(timer);
     await this.client?.end().catch(() => {});
   }
@@ -82,6 +103,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
       const updates = subject;
       let closeTimer: NodeJS.Timeout | undefined;
       const send = (snapshot: Snapshot) => {
+        this.lastState.set(gameId,snapshot.version+':'+!!snapshot.timing?.operatorOffline);
         subscriber.next({ type: 'snapshot', data: snapshot });
         if (snapshot.status === 'completed' && !closeTimer) closeTimer = setTimeout(() => subscriber.complete(), CLOSE_AFTER_FINAL_MS);
       };
@@ -95,7 +117,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
         this.total -= 1;
         const remaining = (this.perClient.get(clientKey) ?? 1) - 1;
         if (remaining) this.perClient.set(clientKey, remaining); else this.perClient.delete(clientKey);
-        if (!updates.observed) this.games.delete(gameId);
+        if (!updates.observed){this.games.delete(gameId);this.lastState.delete(gameId);}
       };
     }).pipe(concatMap(async event=>{
       await verify?.();

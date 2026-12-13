@@ -157,14 +157,18 @@ export class ScorekeepersService {
       .leftJoin('league.venues as v', 'v.id', 'g.venue_id')
       .leftJoin('league.game_live_states as ls', 'ls.game_id', 'g.id')
       .selectAll('g').select(['ht.name as home_name', 'at.name as away_name', 'v.name as venue_name', 'd.name as division_name', 's.name as season_name', 'l.name as league_name', 'l.time_zone'])
-      .select(liveColumns).select(['ls.period', 'ls.period_count', 'ls.timing_mode'])
+      .select(liveColumns).select(['ls.period', 'ls.period_count', 'ls.timing_mode', 'ls.clock_user_id', 'ls.clock_seen_at','l.published_at'])
       .where('l.id', 'in', leagues.map((league) => league.id)).where('s.status', '=', 'active').where('s.archived_at', 'is', null)
       .where((eb) => eb.or([
         eb('g.status', '=', 'live'),
         eb.and([eb('g.status', '=', 'scheduled'), eb('g.scheduled_at', '>=', todayStart)]),
       ]))
       .orderBy(sql`g.status = 'live'`, 'desc').orderBy('g.scheduled_at').orderBy('g.id').limit(50).execute();
-    return { leagues, suspendedCount, games: await labelPending(this.db, rows) };
+    const games = await labelPending(this.db, rows);
+    return { leagues, suspendedCount, games: games.map(({clock_user_id,clock_seen_at,published_at,...row})=>({
+      ...row, published:!!published_at, displayEnabled:process.env.ENABLE_GAME_TIMING==='true',
+      clockStatus:!clock_user_id ? 'Unclaimed' : clock_seen_at && Date.now()-clock_seen_at.getTime()<15000 ? 'Connected' : 'Offline'
+    })) };
   }
 }
 

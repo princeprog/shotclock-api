@@ -19,6 +19,10 @@ export function timers(s: State, shot?: Shot): Timers {
   };
 }
 
+export function operatorOffline(s: Pick<State,'timing_mode'|'clock_device_id'|'clock_seen_at'>) {
+  return s.timing_mode !== 'stats' && !!s.clock_device_id && (!s.clock_seen_at || Date.now()-s.clock_seen_at.getTime()>15000);
+}
+
 export function timingSnapshot(s: State & {operator_name:string|null}, shot: Shot|undefined, internal: boolean) {
   const state = timers(s,shot);
   const now = Date.now();
@@ -27,7 +31,7 @@ export function timingSnapshot(s: State & {operator_name:string|null}, shot: Sho
   const operator = s.clock_user_id && s.clock_device_id ? { userId:s.clock_user_id,deviceId:s.clock_device_id,
     name:s.operator_name || 'Clock operator', seenAt:s.clock_seen_at } : null;
   return {
-    timing: { ...state, serverNow:now, revision:s.clock_revision, epoch:s.clock_epoch,
+    timing: { ...state, operatorOffline:operatorOffline(s), serverNow:now, revision:s.clock_revision, epoch:s.clock_epoch,
       changedAt:s.clock_changed_at?.getTime() ?? 0, operator:internal ? operator : null },
     clock: { remainingMs:time.game, running, serverTime:new Date(now).toISOString() },
     shotClock: state.shot ? { remainingMs:time.shot, running:running && state.shot.since !== null && !!time.shot, visible:state.shot.visible } : null,
@@ -39,7 +43,7 @@ export function checkPeriod(s: State, dto: PeriodDto) {
   const now=Date.now();
   const value=reading(timers(s),now);
   if (s.clock_revision !== dto.revision) throw new ConflictException('Clock changed. Review the time again.');
-  if (s.clock_device_id && (!s.clock_seen_at || now-s.clock_seen_at.getTime()>15000))
+  if (operatorOffline(s))
     throw new ConflictException('Clock operator is offline. Reconnect or take over the clock.');
   if (value.timeout || (s.clock_running_since && value.game)) throw new ConflictException('Stop the clocks and end any timeout first.');
   if (value.game && !dto.early) throw new ConflictException('Confirm the early end of this period.');
