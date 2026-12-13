@@ -15,6 +15,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
   const invitations: { email: string; token: string }[] = [];
   beforeAll(async () => {
     // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.ENABLE_GAME_TIMING = 'true';
     process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({
@@ -132,9 +133,10 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     expect(leaders.points[0]).toMatchObject({ rosterId: roster[hawks.id][0], perGame: 3, teamName: 'Hawks', games: 1 });
     expect(leaders.rebounds).toEqual([expect.objectContaining({ rosterId: roster[owls.id][1], perGame: 1 })]);
     // Retired endpoints reject old clients, while legacy split-table games still support stats.
-    for (const action of ['clock', 'clock/claim', 'shot-clock', 'table', 'heartbeat']) {
+    for (const action of ['clock', 'shot-clock', 'table', 'heartbeat']) {
       await post(`${live}/${action}`, { deviceId: deviceA }).expect(404);
     }
+    await post(`${live}/clock/claim`,{deviceId:deviceA}).expect(400);
     const legacy = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
     const splitLive = `/games/${legacy.id}/live`;
     await post(`${splitLive}/start`, { deviceId: deviceA, ...format, tableMode: 'split' }).expect(400);
@@ -163,5 +165,26 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await db.updateTable('league.game_live_states').set({ clock_running_since: new Date() }).where('game_id', '=', legacy.id).execute();
     expect((await post(`${splitLive}/finish`, { deviceId: deviceA }).expect(201)).body.status).toBe('completed');
     await post(`/seasons/${season.id}/status`, { status: 'draft' }).expect(400);
+    const timedGame = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
+    const url = `/games/${timedGame.id}/live`;
+    const start = {deviceId:deviceA,...format,timingMode:'both'};
+    await post(url+'/start',{...start,shortSeconds:25}).expect(400);
+    await post(url+'/start',start).expect(201);
+    await post(url+'/clock/claim',{deviceId:deviceB,epoch:1},outsider.auth).expect(404);
+    const claimed=(await post(url+'/clock/claim',{deviceId:deviceB,epoch:1}).expect(201)).body;
+    expect(claimed.timing.epoch).toBe(2);
+    expect(claimed.scorer.deviceId).toBe(deviceA);
+    const clock={deviceId:deviceB,epoch:2,commandId:randomUUID(),revision:1,at:Date.now(),action:'start'};
+    await post(url+'/clock/commands',{...clock,deviceId:deviceA}).expect(409);
+    await post(url+'/clock/commands',clock).expect(201);
+    expect((await post(url+'/clock/commands',clock).expect(201)).body.timing.revision).toBe(2);
+    await post(url+'/period',{deviceId:deviceA,revision:2,early:true}).expect(409);
+    await post(url+'/clock/commands',{...clock,commandId:randomUUID(),revision:2,action:'pause',at:Date.now()}).expect(201);
+    await post(url+'/period',{deviceId:deviceA,revision:3}).expect(409);
+    const next=(await post(url+'/period',{deviceId:deviceA,revision:3,early:true}).expect(201)).body;
+    expect(next.timing.game).toEqual({ms:600000,since:null});
+    expect(next.timing.shot.ms).toBe(24000);
+    await post(url+'/clock/commands',clock).expect(409);
+    expect((await liveSnapshot(db,timedGame.id,false)).timing?.operator).toBeNull();
   });
 });

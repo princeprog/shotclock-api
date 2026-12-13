@@ -1,3 +1,5 @@
+import { applyCommand, checkPeriod, control } from './clock-state';
+import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Transaction, type UpdateObject } from 'kysely';
 import { DatabaseService } from '../database/database.service';
@@ -78,12 +80,41 @@ export class LiveService {
     if (game.status === 'live' && existing?.scorer_device_id === dto.deviceId && existing.scorer_user_id === user) return;
     if (game.status !== 'scheduled') throw new ConflictException(game.status === 'live' ? SCORER_MOVED : 'This game already has a final score');
     if (!game.home_season_team_id || !game.away_season_team_id) throw new BadRequestException('Both teams must be known before the game starts');
-    await tx.insertInto('league.game_live_states').values({ game_id: gameId, period: 1, period_count: dto.periodCount, period_minutes: dto.periodMinutes, overtime_minutes: dto.overtimeMinutes,
+    const timing_mode = dto.timingMode ?? 'stats';
+    const full = dto.fullSeconds ?? 24, short = dto.shortSeconds ?? 14;
+    if (timing_mode !== 'stats' && process.env.ENABLE_GAME_TIMING !== 'true') throw new BadRequestException('Timing is not enabled');
+    if (timing_mode === 'both' && short > full) throw new BadRequestException('Short reset cannot exceed full reset');
+    const solo = timing_mode !== 'stats' && dto.controlClock;
+    await tx.insertInto('league.game_live_states').values({
+      timing_mode, timeout_seconds:dto.timeoutSeconds ?? 60, clock_changed_at:new Date(),
+      ...(solo ? {clock_user_id:user, clock_device_id:dto.deviceId,clock_seen_at:new Date()} : {}), game_id: gameId, period: 1, period_count: dto.periodCount, period_minutes: dto.periodMinutes, overtime_minutes: dto.overtimeMinutes,
       bonus_fouls: dto.bonusFouls, clock_remaining_ms: dto.periodMinutes * 60_000, scorer_user_id: user, scorer_device_id: dto.deviceId, started_by_user_id: user,
       table_mode: 'solo', scorer_seen_at: new Date() }).execute();
+    if(timing_mode==='both') await tx.insertInto('league.game_shot_clocks').values({game_id:gameId,full_seconds:full,short_seconds:short,remaining_ms:full*1000}).execute();
     await tx.updateTable('league.games').set({ status: 'live', updated_at: new Date() }).where('id', '=', gameId).execute();
     await sql`select pg_notify('game_live', ${gameId})`.execute(tx);
   }); return this.snapshot(gameId); }
+
+  async clock(user:string,gameId:string,kind:'claim'|'release'|'heartbeat'|'commands',dto:ControlDto|CommandDto|ClaimDto) {
+    await this.db.transaction().execute(async tx=>{
+      await this.writable(user,gameId,tx);
+      const s=await this.openState(tx,gameId);
+      if(kind==='commands' && 'commandId' in dto){
+        const update=await applyCommand(tx,s,user,dto);
+        if(update) await this.bump(tx,gameId,update);
+        return;
+      }
+      control(s,user,dto,kind==='claim'?dto:undefined);
+      if(kind==='heartbeat'){
+        await tx.updateTable('league.game_live_states').set({clock_seen_at:new Date()}).where('game_id','=',gameId).execute();
+        return;
+      }
+      const claim=kind==='claim';
+      await this.bump(tx,gameId,{clock_user_id:claim?user:null,clock_device_id:claim?dto.deviceId:null,
+        clock_seen_at:claim?new Date():null,clock_changed_at:new Date(),clock_epoch:s.clock_epoch+1,clock_revision:s.clock_revision+1});
+    });
+    return kind==='heartbeat' ? {serverNow:Date.now()} : this.snapshot(gameId);
+  }
 
   // Scoring ownership remains exclusive, including games created by the retired clock operator flow.
   async claim(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
@@ -95,7 +126,7 @@ export class LiveService {
   // Plays carry IDs made on the device, so a batch sent again after a lost response is not counted twice.
   async record(user: string, gameId: string, deviceId: string, events: LiveEventDto[]) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    await this.liveState(tx, gameId, deviceId, user);
+    const state=await this.liveState(tx, gameId, deviceId, user);
     const sides = [game.home_season_team_id, game.away_season_team_id];
     const rosters = await tx.selectFrom('league.rosters').select(['id', 'season_team_id']).where('season_team_id', 'in', sides.filter((id): id is string => !!id)).execute();
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
@@ -106,6 +137,7 @@ export class LiveService {
       .where('kind', '=', 'foul').where('voided_at', 'is', null).where('roster_id', 'is not', null).groupBy('roster_id').execute()).map((row) => [row.roster_id!, row.count]));
     for (const event of events) {
       if (known.has(event.id)) continue;
+      if(state.timing_mode!=='stats' && (event.period>state.period || (event.clockMs??0)>this.periodLength(state,event.period))) throw new BadRequestException('Invalid play time');
       if (!sides.includes(event.seasonTeamId)) throw new BadRequestException('A play must belong to one of the two teams');
       const playerKind = (PLAYER_KINDS as readonly string[]).includes(event.kind);
       if (playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId) throw new BadRequestException('Choose a player from that team’s roster');
@@ -215,9 +247,11 @@ export class LiveService {
   }
 
   // Regulation periods follow each other; after the last one, another period is overtime and only allowed when tied.
-  async nextPeriod(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
+  async nextPeriod(user: string, gameId: string, deviceId: string, dto: PeriodDto = {deviceId}) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
+    checkPeriod(state,dto);
+    if(state.timing_mode==='both') await tx.updateTable('league.game_shot_clocks').set({remaining_ms:sql`full_seconds * 1000`,running_since:null,visible:true}).where('game_id','=',gameId).execute();
     if (state.period >= 20) throw new BadRequestException('A game cannot have more periods');
     if (state.period >= state.period_count) {
       const current = await this.snapshot(gameId, tx);
@@ -225,15 +259,17 @@ export class LiveService {
     }
     const last = (await tx.selectFrom('league.game_events').select(sql<number>`coalesce(max(sequence), 0)`.as('last')).where('game_id', '=', gameId).executeTakeFirstOrThrow()).last;
     await tx.insertInto('league.game_events').values({ id: sql<string>`gen_random_uuid()`, game_id: gameId, sequence: last + 1, kind: 'period_end', period: state.period, clock_ms: null, recorded_by_user_id: user, device_id: deviceId }).execute();
-    await this.bump(tx, gameId, { period: state.period + 1, clock_remaining_ms: this.periodLength(state, state.period + 1), clock_running_since: null,
+    await this.bump(tx, gameId, { period: state.period + 1, timeout_ms:null,timeout_since:null,shot_armed:true,clock_revision:state.clock_revision+1, clock_remaining_ms: this.periodLength(state, state.period + 1), clock_running_since: null,
       clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
   }); return this.snapshot(gameId); }
 
   // Finishing writes the final score through the normal result path, so standings and brackets update as usual,
   // and replaces the game's player stats with the totals of its plays, flagging the winning team's best player.
-  async finish(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
+  async finish(user: string, gameId: string, deviceId: string, dto: PeriodDto = {deviceId}) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
+    const stopped = checkPeriod(state,dto);
+    if(state.timing_mode==='both') await tx.updateTable('league.game_shot_clocks').set({running_since:null,remaining_ms:0}).where('game_id','=',gameId).execute();
     if (state.period < state.period_count) throw new BadRequestException('Play every regulation period before finishing the game');
     const current = await this.snapshot(gameId, tx);
     if (current.home.score === current.away.score) throw new BadRequestException('The score is tied. Start overtime to decide the game.');
@@ -244,7 +280,8 @@ export class LiveService {
       assists: line.assists, steals: line.steals, blocks: line.blocks, turnovers: line.turnovers, fouls: line.fouls, best_player: line.rosterId === best?.rosterId }))).execute();
     const { period_count: _a, period_minutes: _b, overtime_minutes: _c, bonus_fouls: _d, season_status: _e, season_archived_at: _f, league_archived_at: _g, organization_archived_at: _h, owner_user_id: _i, ...row } = game;
     await this.league.recordGameResult(tx, game.season_id, row, { homeScore: current.home.score, awayScore: current.away.score });
-    await this.bump(tx, gameId, { finished_at: new Date(), clock_running_since: null, clock_epoch: sql`clock_epoch + 1` });
+    await this.bump(tx, gameId, { finished_at: new Date(), clock_device_id:null,clock_user_id:null,clock_seen_at:null,timeout_ms:null,timeout_since:null,
+      clock_revision:state.clock_revision+1,clock_remaining_ms:stopped?.game??state.clock_remaining_ms,clock_running_since: null, clock_epoch: sql`clock_epoch + 1` });
   }); return this.snapshot(gameId); }
 
   // Only the owner reopens a finished live game, and only while nothing after it depends on its result.
@@ -263,7 +300,8 @@ export class LiveService {
     }
     await tx.updateTable('league.games').set({ status: 'live', home_score: null, away_score: null, forfeited_by_season_team_id: null, updated_at: new Date() }).where('id', '=', gameId).execute();
     await tx.deleteFrom('league.player_game_stats').where('game_id', '=', gameId).execute();
-    await this.bump(tx, gameId, { finished_at: null, clock_running_since: null, scorer_device_id: null, scorer_user_id: null, scorer_seen_at: null, table_mode: 'solo',
+    await tx.updateTable('league.venue_displays').set({revoked_at:new Date()}).where('game_id','=',gameId).where('revoked_at','is',null).execute();
+    await this.bump(tx, gameId, { finished_at: null,clock_revision:sql`clock_revision+1`, clock_running_since: null, scorer_device_id: null, scorer_user_id: null, scorer_seen_at: null, table_mode: 'solo',
       clock_device_id: null, clock_user_id: null, clock_seen_at: null, clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
   }); return this.snapshot(gameId); }
 }
