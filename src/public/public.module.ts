@@ -1,3 +1,4 @@
+import { VenueService } from './venue.service';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { PublicController } from './public.controller';
@@ -10,7 +11,7 @@ import { LiveStreamService } from './live-stream.service';
 @Module({
   imports: [AuthModule],
   controllers: [PublicController],
-  providers: [PublicService, PublicRateLimitGuard, WebsiteRevalidationService, PublicRevalidationInterceptor, LiveStreamService],
-  exports: [WebsiteRevalidationService, PublicRevalidationInterceptor],
+  providers: [VenueService, PublicService, PublicRateLimitGuard, WebsiteRevalidationService, PublicRevalidationInterceptor, LiveStreamService],
+  exports: [VenueService, LiveStreamService, WebsiteRevalidationService, PublicRevalidationInterceptor],
 })
 export class PublicModule {}

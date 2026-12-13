@@ -73,12 +73,21 @@ export class AuthMailer {
     await this.deliver(email, `Keep score for ${leagueName}`, `${inviterName} invited you to keep score for ${leagueName} on Shotclock. This link expires in 7 days: ${url}`);
   }
 
-  private async deliver(email: string, subject: string, text: string): Promise<void> {
+  async sendOwnership(email: string, organization: string, token: string, transfer: boolean) {
+    const url = new URL('/invitations/accept', this.frontend);
+    url.hash = new URLSearchParams({ token }).toString();
+    const action = transfer ? 'take ownership of' : 'manage';
+    return this.deliver(email, 'Shotclock organization invitation', `You are invited to ${action} ${organization} on Shotclock. This link expires in 7 days: ${url}`);
+  }
+
+  private async deliver(email: string, subject: string, text: string): Promise<boolean> {
     try {
       await this.transport.sendMail({ from: this.from, to: email, subject, text });
+      return true;
     } catch {
       // Do not leak the address, token, or SMTP credentials into logs or HTTP responses.
       this.logger.error('Failed to deliver an authentication email');
+      return false;
     }
   }
 }

@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import type { Kysely, Transaction } from 'kysely';
 import type { DB } from '../database/db';
+import { timingSnapshot } from './clock-state';
 import { labelPending } from './bracket';
 
 type Database = Kysely<DB> | Transaction<DB>;
@@ -17,13 +18,14 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
       .select(['ht.name as home_name', 'at.name as away_name', 'v.name as venue_name', 'd.name as division_name', 's.name as season_name', 's.status as season_status', 'l.name as league_name', 'l.time_zone',
         'l.period_count', 'l.period_minutes', 'l.overtime_minutes', 'l.bonus_fouls'])
       .where('g.id', '=', gameId).execute().then((found) => labelPending(db, found)),
-    db.selectFrom('league.game_live_states as ls').leftJoin('auth.users as u', 'u.id', 'ls.scorer_user_id').selectAll('ls')
+    db.selectFrom('league.game_live_states as ls').leftJoin('auth.users as u', 'u.id', 'ls.scorer_user_id').leftJoin('auth.users as operator', 'operator.id', 'ls.clock_user_id').selectAll('ls').select('operator.name as operator_name')
       .select(['u.name as scorer_name', 'u.email as scorer_email']).where('ls.game_id', '=', gameId).executeTakeFirst(),
     db.selectFrom('league.game_events').select(['id', 'revision', 'sequence', 'kind', 'points', 'season_team_id', 'roster_id', 'period', 'clock_ms', 'voided_at']).where('game_id', '=', gameId).orderBy('sequence').execute() as Promise<Event[]>,
     db.selectFrom('league.game_participation').select(['roster_id', 'status']).where('game_id', '=', gameId).execute(),
   ]);
   const game = rows[0];
   if (!game) throw new NotFoundException();
+  const shot = state?.timing_mode === 'both' ? await db.selectFrom('league.game_shot_clocks').selectAll().where('game_id','=',gameId).executeTakeFirst() : undefined;
   const teamIds = [game.home_season_team_id, game.away_season_team_id].filter((id): id is string => !!id);
   const rosters = teamIds.length ? await db.selectFrom('league.rosters as r').innerJoin('league.players as p', 'p.id', 'r.player_id')
     .select(['r.id', 'r.season_team_id', 'r.jersey_number', 'p.first_name', 'p.last_name']).where('r.season_team_id', 'in', teamIds)
@@ -61,8 +63,9 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
     gameId: game.id, status: game.status, version: state?.version ?? 0, stage: game.stage, scheduledAt: game.scheduled_at,
     leagueName: game.league_name, seasonName: game.season_name, divisionName: game.division_name, venueName: game.venue_name, timeZone: game.time_zone, seasonStatus: game.season_status,
     format: { periodCount: format.period_count, periodMinutes: format.period_minutes, overtimeMinutes: format.overtime_minutes, bonusFouls: format.bonus_fouls },
-    // Null compatibility fields prevent older viewers from rendering a stale countdown.
-    clock: null, shotClock: null, table: null,
+    timingAvailable: includeScorer && process.env.ENABLE_GAME_TIMING === 'true',
+    ...(state && state.timing_mode !== 'stats' ? timingSnapshot(state,shot,includeScorer) : {clock:null,shotClock:null,timing:null}),
+    table: null,
     period,
     home: { ...home, inBonus: away.teamFouls >= format.bonus_fouls }, away: { ...away, inBonus: home.teamFouls >= format.bonus_fouls },
     periodScores,
@@ -70,7 +73,7 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
     bestPlayer: bestSide && best ? { ...best, seasonTeamId: bestSide.seasonTeamId, teamName: bestSide.name } : null,
     plays: events.slice(-30).reverse().map((event) => ({ id: event.id, revision: event.revision, sequence: event.sequence, kind: event.kind, points: event.points, seasonTeamId: event.season_team_id, rosterId: event.roster_id,
       player: event.roster_id ? names.get(event.roster_id) ?? null : null, period: event.period, clockMs: event.clock_ms, voided: !!event.voided_at })),
-    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, name: state.scorer_name?.trim() || state.scorer_email } : null,
+    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, userId: state.scorer_user_id, name: state.scorer_name?.trim() || state.scorer_email } : null,
     live: !!state, startedAt: state?.started_at ?? null, finishedAt: state?.finished_at ?? null,
   };
 }

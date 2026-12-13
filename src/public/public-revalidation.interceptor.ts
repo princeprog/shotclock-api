@@ -9,7 +9,7 @@ export class PublicRevalidationInterceptor implements NestInterceptor {
   constructor(private readonly website: WebsiteRevalidationService) {}
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest<Request>();
-    if (!this.website.enabled || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next.handle();
+    if (!this.website.enabled || /\/live\/(clock|displays)(\/|$)/.test(req.path) || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next.handle();
     return from(this.website.snapshot(req.method, req.path)).pipe(
       switchMap((before) => next.handle().pipe(tap(() => { void this.website.afterWrite(before); }))),
     );

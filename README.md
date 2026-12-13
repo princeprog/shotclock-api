@@ -1,5 +1,25 @@
 # Shotclock API
 
+## Optional game clocks
+
+Apply `pnpm migrate:latest` before deploying the API and regenerate database types with `pnpm generate:schema` when developing. Migration `1797142543740_venue_timing` leaves all existing games in statistics-only mode. Retain live scoring grants and grant the runtime role SELECT and INSERT on `league.timing_commands` and SELECT, INSERT and UPDATE on both `league.game_shot_clocks` and `league.venue_displays`.
+
+Deploy the organizer and spectator clients, including their streaming gateways. Set `ENABLE_GAME_TIMING=true` on each API instance to allow timed starts and private display creation. This is off by default. Disable the flag to stop new starts with timing and new grants. Existing timed games stay operable. Keep the schema in place to preserve command history and active games.
+
+Clock commands use a per-game revision, device ownership epoch and idempotency ID. The server stores timestamps and remaining time. Keep instances synchronized and allow unbuffered Server-Sent Events. Use a disposable test database for the live and stream integration suites. The timing rules in `src/league/timers.spec.ts` run without PostgreSQL.
+
+## Platform administration
+
+Use `pnpm migrate:latest` on a verified development database and regenerate the Kysely types. The migration extends the auth and league schemas. Grant the runtime role SELECT, INSERT and UPDATE on admin_accounts and organization_invitations, SELECT and INSERT on admin_activity_logs, and SELECT, INSERT, UPDATE and DELETE on admin_sessions. Retain the existing application grants.
+
+Run `pnpm admin:create` from a private interactive terminal to provision an administrator. Enter a name, email and a 12–128 character password twice. The password is hidden. Use `pnpm admin:reset` for emergency password recovery. It revokes all administrator sessions for that address. Both commands use the runtime DB_* configuration. Restrict CLI and database access to trusted operators.
+
+`INVITE_ONLY` defaults to true. Only the exact value `false` temporarily permits legacy self-registration and owner-managed organization lifecycle routes during a coordinated rollout. Keep this true after cutover. The organizer gateway always requires invitations. Registration through an invitation verifies the recipient and grants access atomically.
+
+The standalone admin frontend on port 3103 uses its own gateway to call /admin endpoints. Configure FRONTEND_URL to the **organizer** origin for emailed acceptance links. The runtime requires an SMTP transport. Failed owner deliveries stay in Invitations for retry. Keep /admin access and request bodies out of proxy logs.
+
+See [admin contracts and operations](ADMIN.md) for deployment, tests and endpoint details.
+
 NestJS API using PostgreSQL and Kysely. The API listens on port 3001 by default; the frontend gateway should use `AUTH_API_URL=http://localhost:3001` in development. Copy `.env.example` to `.env`, provide real database and SMTP settings, and set a unique random `AUTH_JWT_SECRET` of at least 32 bytes. In production `FRONTEND_URL` and configured CORS origins must use HTTPS, and SMTP must use implicit TLS or STARTTLS with certificate verification. Startup rejects invalid required authentication, gateway and SMTP configuration. CORS defaults to no allowed browser origins; server-to-server calls do not require CORS. TLS termination and network access controls must be configured at the trusted ingress.
 
 Run `pnpm install`, then `pnpm migrate:latest` and `pnpm generate:schema` against a database you know is development, or through your normal reviewed deployment migration process. Both commands load database settings in the same order as the API: process environment, `.env.local`, then `.env`. Code generation derives its connection URL from `DB_*`, so it targets the same database as migrations. Never generate the schema from or apply migrations to an unknown database. Start with `pnpm start:dev`. Run unit tests with `pnpm test --runInBand` and the basic HTTP test with `pnpm test:e2e --runInBand`.

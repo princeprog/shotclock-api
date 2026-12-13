@@ -15,6 +15,8 @@ databaseTests('mistake recovery, league time zones and account settings', () => 
   const notices: { email: string; subject: string }[] = [];
   const password = 'correct-horse-battery-123';
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({
       send: async (email: string, purpose: string, token: string) => { emails.push({ email, purpose, token }); },
@@ -181,10 +183,9 @@ databaseTests('mistake recovery, league time zones and account settings', () => 
     const api = client(auth);
     const org = (await api.post('/organizations', { name: 'Mine' }).expect(201)).body;
     await request(server()).delete('/auth/me').set('Authorization', auth).send({ password: 'wrong-password' }).expect(400);
-    expect((await request(server()).delete('/auth/me').set('Authorization', auth).send({ password }).expect(409)).body.message).toBe('Delete your organizations first');
+    expect((await request(server()).delete('/auth/me').set('Authorization', auth).send({ password }).expect(409)).body.message).toBe('Contact the administrator to transfer your organizations first');
     await api.del(`/organizations/${org.id}`, { confirmName: 'Mine' }).expect(200);
     await request(server()).delete('/auth/me').set('Authorization', auth).send({ password }).expect(200);
     await request(server()).get('/auth/me').set('Authorization', auth).expect(401);
   });
 });
-

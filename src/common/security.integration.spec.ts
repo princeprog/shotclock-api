@@ -15,6 +15,8 @@ databaseTests('security events and rate limits', () => {
   const notices: { email: string; subject: string }[] = [];
   const password = 'correct-horse-battery-123';
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     process.env.LEAGUE_RATE_LIMIT_SCHEDULE = '3';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({

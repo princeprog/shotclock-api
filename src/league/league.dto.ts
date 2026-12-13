@@ -237,6 +237,11 @@ export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
 }
 export class LiveStartDto extends LiveDeviceDto {
+  @IsOptional() @IsIn(['stats','game','both']) timingMode?: 'stats' | 'game' | 'both';
+  @IsOptional() @IsInt() @Min(1) @Max(120) fullSeconds?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(120) shortSeconds?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(600) timeoutSeconds?: number;
+  @IsOptional() @IsBoolean() controlClock?: boolean;
   @IsInt() @Min(1) @Max(8) periodCount!: number;
   @IsInt() @Min(1) @Max(30) periodMinutes!: number;
   @IsInt() @Min(1) @Max(15) overtimeMinutes!: number;

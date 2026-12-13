@@ -26,6 +26,8 @@ describeDatabase('authentication against isolated PostgreSQL', () => {
   };
 
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     process.env.AUTH_TRUSTED_GATEWAY_IPS = '127.0.0.1,::1';
     process.env.AUTH_GATEWAY_SECRET = 'integration-gateway-secret-at-least-32-bytes';

@@ -23,6 +23,8 @@ databaseTests('participation and audited corrections', () => {
   const event = (extra: object = {}) => ({ id: randomUUID(), kind: 'points', points: 2, seasonTeamId: teams[0], rosterId: roster[0][0], period: 1, clockMs: 120000, recordedAt: new Date().toISOString(), ...extra });
 
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const emails: { email: string; token: string }[] = [];
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({

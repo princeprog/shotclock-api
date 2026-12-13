@@ -35,6 +35,41 @@ export interface AuthActionTokens {
   user_id: string;
 }
 
+export interface AuthAdminAccounts {
+  created_at: Generated<Timestamp>;
+  email: string;
+  enabled: Generated<boolean>;
+  id: Generated<string>;
+  last_login_at: Timestamp | null;
+  name: string;
+  password_hash: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AuthAdminActivityLogs {
+  action: string;
+  actor: string;
+  admin_id: string | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  metadata: Generated<Json>;
+  organization_id: string | null;
+  organization_name: string | null;
+  user_id: string | null;
+}
+
+export interface AuthAdminSessions {
+  absolute_expires_at: Timestamp;
+  admin_id: string;
+  confirmed_at: Generated<Timestamp>;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  idle_expires_at: Timestamp;
+  last_active_at: Generated<Timestamp>;
+  revoked_at: Timestamp | null;
+  token_hash: string;
+}
+
 export interface AuthRateLimits {
   count: number;
   key: string;
@@ -133,6 +168,7 @@ export interface LeagueGameLiveStates {
   clock_device_id: string | null;
   clock_epoch: Generated<number>;
   clock_remaining_ms: number;
+  clock_revision: Generated<number>;
   clock_running_since: Timestamp | null;
   clock_seen_at: Timestamp | null;
   clock_user_id: string | null;
@@ -142,12 +178,18 @@ export interface LeagueGameLiveStates {
   period: Generated<number>;
   period_count: number;
   period_minutes: number;
+  possession: string | null;
   scorer_device_id: string | null;
   scorer_seen_at: Timestamp | null;
   scorer_user_id: string | null;
+  shot_armed: Generated<boolean>;
   started_at: Generated<Timestamp>;
   started_by_user_id: string | null;
   table_mode: Generated<string>;
+  timeout_ms: number | null;
+  timeout_seconds: Generated<number>;
+  timeout_since: Timestamp | null;
+  timing_mode: Generated<string>;
   updated_at: Generated<Timestamp>;
   version: Generated<number>;
 }
@@ -267,6 +309,24 @@ export interface LeagueLeagues {
   updated_at: Generated<Timestamp>;
 }
 
+export interface LeagueOrganizationInvitations {
+  accepted_at: Timestamp | null;
+  accepted_by: string | null;
+  created_at: Generated<Timestamp>;
+  delivery_attempt_at: Timestamp | null;
+  delivery_status: Generated<string>;
+  email: string;
+  expected_owner_id: string | null;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  issued_by: string;
+  organization_id: string | null;
+  organization_name: string;
+  revoked_at: Timestamp | null;
+  token_hash: string;
+  type: string;
+}
+
 export interface LeagueOrganizationPlayers {
   organization_id: string;
   player_id: string;
@@ -278,6 +338,9 @@ export interface LeagueOrganizations {
   id: Generated<string>;
   name: string;
   owner_user_id: string;
+  suspended_at: Timestamp | null;
+  suspended_by_admin_id: string | null;
+  suspension_reason: string | null;
   updated_at: Generated<Timestamp>;
 }
 
@@ -352,6 +415,28 @@ export interface LeagueTeams {
   updated_at: Generated<Timestamp>;
 }
 
+export interface LeagueTimingCommands {
+  command_id: string;
+  created_at: Generated<Timestamp>;
+  device_id: string;
+  epoch: number;
+  game_id: string;
+  payload: string;
+  revision: number;
+  user_id: string;
+}
+
+export interface LeagueVenueDisplays {
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  expires_at: Timestamp;
+  game_id: string;
+  id: Generated<string>;
+  pairing_hash: string | null;
+  revoked_at: Timestamp | null;
+  session_hash: string | null;
+}
+
 export interface LeagueVenues {
   address: string | null;
   created_at: Generated<Timestamp>;
@@ -363,6 +448,9 @@ export interface LeagueVenues {
 
 export interface DB {
   "auth.action_tokens": AuthActionTokens;
+  "auth.admin_accounts": AuthAdminAccounts;
+  "auth.admin_activity_logs": AuthAdminActivityLogs;
+  "auth.admin_sessions": AuthAdminSessions;
   "auth.rate_limits": AuthRateLimits;
   "auth.refresh_tokens": AuthRefreshTokens;
   "auth.security_events": AuthSecurityEvents;
@@ -382,6 +470,7 @@ export interface DB {
   "league.invitations": LeagueInvitations;
   "league.league_members": LeagueLeagueMembers;
   "league.leagues": LeagueLeagues;
+  "league.organization_invitations": LeagueOrganizationInvitations;
   "league.organization_players": LeagueOrganizationPlayers;
   "league.organizations": LeagueOrganizations;
   "league.player_game_stats": LeaguePlayerGameStats;
@@ -390,5 +479,7 @@ export interface DB {
   "league.season_teams": LeagueSeasonTeams;
   "league.seasons": LeagueSeasons;
   "league.teams": LeagueTeams;
+  "league.timing_commands": LeagueTimingCommands;
+  "league.venue_displays": LeagueVenueDisplays;
   "league.venues": LeagueVenues;
 }

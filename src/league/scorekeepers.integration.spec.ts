@@ -13,6 +13,8 @@ databaseTests('scorekeeper invitations against isolated PostgreSQL', () => {
   const emails: { email: string; token: string }[] = [];
   const invitations: { email: string; token: string }[] = [];
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({
       send: async (email: string, _purpose: string, token: string) => { emails.push({ email, token }); },
@@ -51,7 +53,7 @@ databaseTests('scorekeeper invitations against isolated PostgreSQL', () => {
     const token = latest(keeperEmail);
     expect(token).not.toBe(firstToken);
     await request(app.getHttpServer()).post('/invitations/lookup').send({ token: firstToken }).expect(404);
-    expect((await request(app.getHttpServer()).post('/invitations/lookup').send({ token }).expect(201)).body).toEqual({ leagueName: 'Scored league', organizationName: 'Scorekeeping org', email: keeperEmail, status: 'pending' });
+    expect((await request(app.getHttpServer()).post('/invitations/lookup').send({ token }).expect(201)).body).toEqual({ type: 'scorekeeper', accountExists: false, leagueName: 'Scored league', organizationName: 'Scorekeeping org', email: keeperEmail, status: 'pending' });
     expect((await get(`/league/leagues/${league.id}/scorekeepers`).expect(200)).body.invitations).toEqual([expect.objectContaining({ id: invitation.id, email: keeperEmail })]);
 
     const stranger = await account();
@@ -73,7 +75,7 @@ databaseTests('scorekeeper invitations against isolated PostgreSQL', () => {
     await del(`/league/league-members/${listed.members[0].id}`, keeper.auth).expect(404);
 
     await del(`/league/league-members/${listed.members[0].id}`).expect(200);
-    expect((await get('/league/scorekeeping/games', keeper.auth).expect(200)).body).toEqual({ leagues: [], games: [] });
+    expect((await get('/league/scorekeeping/games', keeper.auth).expect(200)).body).toEqual({ leagues: [], games: [], suspendedCount: 0 });
   });
 
   it('rejects revoked and expired invitations', async () => {
@@ -97,4 +99,3 @@ databaseTests('scorekeeper invitations against isolated PostgreSQL', () => {
     await request(app.getHttpServer()).post('/invitations/lookup').send({ token: 'short' }).expect(400);
   });
 });
-
