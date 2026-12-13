@@ -1,4 +1,5 @@
 {
+  "ts-node": { "compilerOptions": { "rootDir": "." } },
   "compilerOptions": {
     "module": "nodenext",
     "moduleResolution": "nodenext",

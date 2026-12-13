@@ -33,6 +33,8 @@ databaseTests('public live games against isolated PostgreSQL', () => {
   let base = '';
   const emails: { email: string; token: string }[] = [];
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer)
       .useValue({ send: async (email: string, _purpose: string, token: string) => { emails.push({ email, token }); }, notice: async () => {}, sendInvitation: async () => {} }).compile();

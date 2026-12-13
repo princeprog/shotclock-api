@@ -11,6 +11,8 @@ databaseTests('public website API against isolated PostgreSQL', () => {
   let app: INestApplication;
   const emails: { email: string; token: string }[] = [];
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     process.env.PUBLIC_RATE_LIMIT_ANONYMOUS = '10000';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer)

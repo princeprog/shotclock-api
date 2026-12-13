@@ -42,6 +42,8 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
     try {
       await client.connect();
       await client.query('LISTEN game_live');
+      // A short-lived application can close while the initial connection is still pending.
+      if (this.stopped) { await client.end(); return; }
       this.client = client;
       this.retryMs = 1000;
     } catch {
@@ -98,4 +100,3 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
     });
   }
 }
-

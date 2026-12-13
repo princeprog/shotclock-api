@@ -18,6 +18,7 @@ export class AuthCleanup implements OnModuleInit, OnModuleDestroy {
 
   async cleanup() {
     const now = new Date();
+    await this.database.db.deleteFrom('auth.admin_sessions').where('absolute_expires_at', '<=', now).execute();
     await this.database.db.deleteFrom('auth.sessions')
       .where((eb) => eb.or([eb('idle_expires_at', '<=', now), eb('absolute_expires_at', '<=', now)])).execute();
     await this.database.db.deleteFrom('auth.action_tokens').where('expires_at', '<=', now).execute();

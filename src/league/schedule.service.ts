@@ -37,9 +37,9 @@ export class ScheduleService {
         sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
       .where('d.id', '=', divisionId).where('o.owner_user_id', '=', user);
     if (lock) query = query.forUpdate('s').forShare('o');
-    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt', 'o.suspended_at']).executeTakeFirst();
-    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...context } = requireActiveOrganization(found);
-    ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organizationArchivedAt);
+    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organization_archived_at', 'o.suspended_at']).executeTakeFirst();
+    const { seasonArchivedAt, leagueArchivedAt, organization_archived_at, ...context } = requireActiveOrganization(found);
+    ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organization_archived_at);
     return context;
   }
 
@@ -203,9 +203,9 @@ export class ScheduleService {
       .select(['s.id as seasonId', 's.league_id as leagueId', 'l.time_zone as leagueTimeZone', 's.status', sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
       .where('s.id', '=', seasonId).where('o.owner_user_id', '=', user);
     if (lock) query = query.forUpdate('s').forShare('o');
-    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt', 'o.suspended_at']).executeTakeFirst();
-    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...season } = requireActiveOrganization(found);
-    ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organizationArchivedAt);
+    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organization_archived_at', 'o.suspended_at']).executeTakeFirst();
+    const { seasonArchivedAt, leagueArchivedAt, organization_archived_at, ...season } = requireActiveOrganization(found);
+    ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organization_archived_at);
     return season;
   }
 

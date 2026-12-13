@@ -35,6 +35,41 @@ export interface AuthActionTokens {
   user_id: string;
 }
 
+export interface AuthAdminAccounts {
+  created_at: Generated<Timestamp>;
+  email: string;
+  enabled: Generated<boolean>;
+  id: Generated<string>;
+  last_login_at: Timestamp | null;
+  name: string;
+  password_hash: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AuthAdminActivityLogs {
+  action: string;
+  actor: string;
+  admin_id: string | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  metadata: Generated<Json>;
+  organization_id: string | null;
+  organization_name: string | null;
+  user_id: string | null;
+}
+
+export interface AuthAdminSessions {
+  absolute_expires_at: Timestamp;
+  admin_id: string;
+  confirmed_at: Generated<Timestamp>;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  idle_expires_at: Timestamp;
+  last_active_at: Generated<Timestamp>;
+  revoked_at: Timestamp | null;
+  token_hash: string;
+}
+
 export interface AuthRateLimits {
   count: number;
   key: string;
@@ -267,6 +302,24 @@ export interface LeagueLeagues {
   updated_at: Generated<Timestamp>;
 }
 
+export interface LeagueOrganizationInvitations {
+  accepted_at: Timestamp | null;
+  accepted_by: string | null;
+  created_at: Generated<Timestamp>;
+  delivery_attempt_at: Timestamp | null;
+  delivery_status: Generated<string>;
+  email: string;
+  expected_owner_id: string | null;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  issued_by: string;
+  organization_id: string | null;
+  organization_name: string;
+  revoked_at: Timestamp | null;
+  token_hash: string;
+  type: string;
+}
+
 export interface LeagueOrganizationPlayers {
   organization_id: string;
   player_id: string;
@@ -278,6 +331,9 @@ export interface LeagueOrganizations {
   id: Generated<string>;
   name: string;
   owner_user_id: string;
+  suspended_at: Timestamp | null;
+  suspended_by_admin_id: string | null;
+  suspension_reason: string | null;
   updated_at: Generated<Timestamp>;
 }
 
@@ -363,6 +419,9 @@ export interface LeagueVenues {
 
 export interface DB {
   "auth.action_tokens": AuthActionTokens;
+  "auth.admin_accounts": AuthAdminAccounts;
+  "auth.admin_activity_logs": AuthAdminActivityLogs;
+  "auth.admin_sessions": AuthAdminSessions;
   "auth.rate_limits": AuthRateLimits;
   "auth.refresh_tokens": AuthRefreshTokens;
   "auth.security_events": AuthSecurityEvents;
@@ -382,6 +441,7 @@ export interface DB {
   "league.invitations": LeagueInvitations;
   "league.league_members": LeagueLeagueMembers;
   "league.leagues": LeagueLeagues;
+  "league.organization_invitations": LeagueOrganizationInvitations;
   "league.organization_players": LeagueOrganizationPlayers;
   "league.organizations": LeagueOrganizations;
   "league.player_game_stats": LeaguePlayerGameStats;

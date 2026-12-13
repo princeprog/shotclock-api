@@ -70,7 +70,7 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
     bestPlayer: bestSide && best ? { ...best, seasonTeamId: bestSide.seasonTeamId, teamName: bestSide.name } : null,
     plays: events.slice(-30).reverse().map((event) => ({ id: event.id, revision: event.revision, sequence: event.sequence, kind: event.kind, points: event.points, seasonTeamId: event.season_team_id, rosterId: event.roster_id,
       player: event.roster_id ? names.get(event.roster_id) ?? null : null, period: event.period, clockMs: event.clock_ms, voided: !!event.voided_at })),
-    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, name: state.scorer_name?.trim() || state.scorer_email } : null,
+    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, userId: state.scorer_user_id, name: state.scorer_name?.trim() || state.scorer_email } : null,
     live: !!state, startedAt: state?.started_at ?? null, finishedAt: state?.finished_at ?? null,
   };
 }

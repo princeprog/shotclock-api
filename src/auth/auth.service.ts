@@ -255,7 +255,7 @@ export class AuthService {
     await this.database.db.transaction().execute(async (tx) => {
       await tx.selectFrom('auth.users').select('id').where('id', '=', user.id).forUpdate().executeTakeFirstOrThrow();
       const organization = await tx.selectFrom('league.organizations').select('id').where('owner_user_id', '=', user.id).executeTakeFirst();
-      if (organization) throw new ConflictException('Delete your organizations first');
+      if (organization) throw new ConflictException('Contact the administrator to transfer your organizations first');
       await tx.updateTable('league.players').set({ user_id: null }).where('user_id', '=', user.id).execute();
       await tx.deleteFrom('league.league_members').where('user_id', '=', user.id).execute();
       await tx.deleteFrom('auth.users').where('id', '=', user.id).execute();

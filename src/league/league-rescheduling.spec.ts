@@ -156,6 +156,7 @@ databaseTests('game rescheduling against disposable PostgreSQL', () => {
   let app: INestApplication;
   const emails: { email: string; token: string }[] = [];
   beforeAll(async () => {
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer)
       .useValue({ send: async (email: string, _purpose: string, token: string) => { emails.push({ email, token }); } }).compile();

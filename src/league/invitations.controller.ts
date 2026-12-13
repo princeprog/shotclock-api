@@ -1,21 +1,27 @@
-import { Body, Controller, Post, Req } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { Request } from 'express';
-import { RateLimitService } from '../common/rate-limit.service';
-import { clientIp, trustedGateway, type TrustedGateway } from '../common/client-ip';
+import { Body, Controller, Post, Headers, UseGuards } from '@nestjs/common';
+import { IsString, MaxLength, MinLength } from 'class-validator';
+import { AuthRateLimitGuard } from '../auth/auth-rate-limit.guard';
+import { AuthService } from '../auth/auth.service';
+import { OwnershipService } from '../admin/invitations/ownership.service';
 import { InvitationTokenDto } from './league.dto';
-import { ScorekeepersService } from './scorekeepers.service';
-
-// Invitation links are opened before sign-in, so the lookup needs no session and is limited per client IP.
+class Registration extends InvitationTokenDto {
+  @IsString() @MinLength(12) @MaxLength(128) password: string;
+  @IsString() @MinLength(1) @MaxLength(120) name: string;
+}
 @Controller('invitations')
+@UseGuards(AuthRateLimitGuard)
 export class InvitationsController {
-  private readonly gateway: TrustedGateway;
-  constructor(private readonly scorekeepers: ScorekeepersService, private readonly limits: RateLimitService, config: ConfigService) {
-    this.gateway = trustedGateway(config);
+  constructor(
+    private invitations: OwnershipService,
+    private auth: AuthService,
+  ) {}
+  @Post('lookup') lookup(@Body() dto: InvitationTokenDto) {
+    return this.invitations.lookup(dto.token);
   }
-  @Post('lookup') async lookup(@Req() req: Request, @Body() dto: InvitationTokenDto) {
-    await this.limits.enforce(`invitation-lookup:ip:${clientIp(req, this.gateway)}`, 30, 10 * 60);
-    return this.scorekeepers.lookup(dto.token);
+  @Post('register') register(@Body() dto: Registration) {
+    return this.invitations.accept(dto.token, dto);
+  }
+  @Post('accept') async accept(@Headers('authorization') header: string | undefined, @Body() dto: InvitationTokenDto) {
+    return this.invitations.accept(dto.token, (await this.auth.me(header)).user);
   }
 }
-

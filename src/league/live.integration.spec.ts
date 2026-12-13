@@ -14,6 +14,8 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
   const emails: { email: string; token: string }[] = [];
   const invitations: { email: string; token: string }[] = [];
   beforeAll(async () => {
+    // Exercise the existing pre-cutover flow on the disposable database.
+    process.env.INVITE_ONLY = 'false';
     process.env.AUTH_JWT_SECRET = 'integration-test-secret-with-at-least-32-bytes';
     const module = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(AuthMailer).useValue({
       send: async (email: string, _purpose: string, token: string) => { emails.push({ email, token }); },
@@ -73,6 +75,9 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
 
     const play = (kind: string, team: string, player: string | undefined, extra: object = {}) => ({ id: randomUUID(), kind, seasonTeamId: team, rosterId: player, period: 1, clockMs: 500000, recordedAt: new Date().toISOString(), ...extra });
     const three = play('points', hawks.id, roster[hawks.id][0], { points: 3 });
+    // A second account on the same tablet must claim scoring before recording plays.
+    await post(`${live}/events`, { deviceId: deviceA, events: [three] }, owner.auth).expect(409);
+    expect(started.scorer.userId).toBeTruthy();
     const batch = [three, play('assist', hawks.id, roster[hawks.id][1]), play('points', owls.id, roster[owls.id][0], { points: 2 }), play('foul', owls.id, roster[owls.id][1]), play('foul', owls.id, roster[owls.id][0]), play('timeout', hawks.id, undefined)];
     await post(`${live}/events`, { deviceId: deviceA, events: batch }, keeper.auth).expect(201);
     const repeated = (await post(`${live}/events`, { deviceId: deviceA, events: batch }, keeper.auth).expect(201)).body;
@@ -160,5 +165,3 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await post(`/seasons/${season.id}/status`, { status: 'draft' }).expect(400);
   });
 });
-
-

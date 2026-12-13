@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, Patch, Post, UseGuards } from '@nestjs/common';
+import { ForbiddenException, Body, Controller, Delete, Get, Headers, HttpCode, Patch, Post, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { AuthRateLimitGuard } from './auth-rate-limit.guard';
 import { ChangeEmailDto, ChangePasswordDto, EmailDto, LoginDto, LogoutDto, PasswordDto, RefreshDto, RegisterDto, ResetDto, TokenDto, UpdateProfileDto } from './auth.dto';
@@ -8,7 +8,8 @@ export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Post('register') @HttpCode(200) @UseGuards(AuthRateLimitGuard)
-  register(@Body() body: RegisterDto) { return this.auth.register(body.email, body.password, body.name); }
+  register(@Body() body: RegisterDto) { if (process.env.INVITE_ONLY !== 'false') throw new ForbiddenException('An invitation is required');
+    return this.auth.register(body.email, body.password, body.name); }
 
   @Post('login') @HttpCode(200) @UseGuards(AuthRateLimitGuard)
   login(@Body() body: LoginDto) { return this.auth.login(body.email, body.password); }

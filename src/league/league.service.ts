@@ -1,3 +1,4 @@
+import { audit } from '../admin/audit';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { DatabaseService } from '../database/database.service';
@@ -26,8 +27,14 @@ export function ensureNotSuspended(suspendedAt: Date | null) {
   if (suspendedAt) throw new ForbiddenException({ code: 'ORGANIZATION_SUSPENDED', message: 'Organization suspended' });
 }
 
-export function requireActiveOrganization<T extends { suspended_at: Date | null }>(found: T | undefined) {
+// Child lifecycle exceptions must never bypass an administrative archive.
+function ensureOrganizationVisible(archivedAt?: Date | null) {
+  if (archivedAt && process.env.INVITE_ONLY !== 'false') throw new NotFoundException();
+}
+
+export function requireActiveOrganization<T extends { suspended_at: Date | null; organization_archived_at?: Date | null }>(found: T | undefined) {
   if (!found) throw new NotFoundException();
+  ensureOrganizationVisible(found.organization_archived_at);
   const { suspended_at, ...row } = found;
   ensureNotSuspended(suspended_at);
   return row;
@@ -60,7 +67,9 @@ export class LeagueService {
     let query = db.selectFrom('league.organizations').select(organizationColumns).select('suspended_at')
       .where('id', '=', id).where('owner_user_id', '=', user);
     if (db.isTransaction) query = update ? query.forUpdate() : query.forShare();
-    const row = requireActiveOrganization(await query.executeTakeFirst());
+    const found = await query.executeTakeFirst();
+    ensureOrganizationVisible(found?.archived_at);
+    const row = requireActiveOrganization(found);
     ensureNotArchived(row.archived_at);
     return row;
   }
@@ -319,6 +328,7 @@ export class LeagueService {
 
 
   organizations(user: string, archived = false) {
+    if (archived && process.env.INVITE_ONLY !== 'false') return Promise.resolve([]);
     return this.db.selectFrom('league.organizations').select(['id', 'name', 'archived_at', 'suspended_at'])
       .where('owner_user_id', '=', user).where('archived_at', archived ? 'is not' : 'is', null).orderBy('name').execute();
   }
@@ -329,8 +339,11 @@ export class LeagueService {
   }
   async getOrganization(user: string, id: string) { return this.org(user, id); }
   async editOrganization(user: string, id: string, dto: NameDto) { return this.db.transaction().execute(async (tx) => {
-    await this.org(user, id, tx, true);
-    return tx.updateTable('league.organizations').set({ name: this.name(dto.name), updated_at: new Date() })
+    const previous = await this.org(user, id, tx, true);
+    const name = this.name(dto.name);
+    const owner = await tx.selectFrom('auth.users').select('email').where('id', '=', user).executeTakeFirstOrThrow();
+    await audit(tx, 'organization_renamed', { userId: user, email: owner.email }, { id, name }, { previousName: previous.name });
+    return tx.updateTable('league.organizations').set({ name, updated_at: new Date() })
       .where('id', '=', id).returning(organizationColumns).executeTakeFirstOrThrow();
   }); }
   async leagues(user: string, org: string, archived = false) { await this.org(user, org); return this.db.selectFrom('league.leagues').selectAll().where('organization_id', '=', org).where('archived_at', archived ? 'is not' : 'is', null).orderBy('name').execute(); }
@@ -567,9 +580,10 @@ export class LeagueService {
       .innerJoin('league.leagues as l', 'l.id', 'st.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .innerJoin('league.divisions as d', 'd.id', 'st.division_id')
-      .select(['st.id', 'st.team_id', 'st.division_id', 'd.name as division_name', 't.name as team_name', 't.abbreviation', 's.id as season_id', 's.name as season_name', 's.status as season_status', 'l.id as league_id', 'l.name as league_name', 'o.id as organization_id', 'o.suspended_at'])
+      .select(['st.id', 'st.team_id', 'st.division_id', 'd.name as division_name', 't.name as team_name', 't.abbreviation', 's.id as season_id', 's.name as season_name', 's.status as season_status', 'l.id as league_id', 'l.name as league_name', 'o.id as organization_id', 'o.suspended_at', 'o.archived_at as organization_archived_at'])
       .where('st.id', '=', id).where('o.owner_user_id', '=', user).executeTakeFirst();
-    return requireActiveOrganization(row);
+    const { organization_archived_at: _archived, ...registration } = requireActiveOrganization(row);
+    return registration;
   }
   async roster(user: string, id: string, filters: RosterFilterDto = {}) {
     await this.seasonTeam(user, id);
@@ -614,7 +628,10 @@ export class LeagueService {
       .select(['o.archived_at', 'o.suspended_at']).where('op.player_id', '=', id).where('o.owner_user_id', '=', user)
       .orderBy('o.id').forShare('o').execute();
     if (!owned.length) throw new NotFoundException();
-    for (const org of owned) ensureNotSuspended(org.suspended_at);
+    for (const org of owned) {
+      ensureOrganizationVisible(org.archived_at);
+      ensureNotSuspended(org.suspended_at);
+    }
     ensureNotArchived(...owned.map((org) => org.archived_at));
     const other = await tx.selectFrom('league.organization_players as op').innerJoin('league.organizations as o', 'o.id', 'op.organization_id').select('op.player_id').where('op.player_id', '=', id).where('o.owner_user_id', '!=', user).executeTakeFirst();
     if (other) throw new NotFoundException();

@@ -45,10 +45,10 @@ export class LiveService {
     if (game.season_status !== 'active') throw new BadRequestException('Start the season before scoring games');
     return game;
   }
-  private async liveState(tx: Transaction<DB>, gameId: string, deviceId: string) {
+  private async liveState(tx: Transaction<DB>, gameId: string, deviceId: string, user: string) {
     const state = await tx.selectFrom('league.game_live_states').selectAll().where('game_id', '=', gameId).executeTakeFirst();
     if (!state || state.finished_at) throw new BadRequestException('This game is not live');
-    if (state.scorer_device_id !== deviceId) throw new ConflictException(SCORER_MOVED);
+    if (state.scorer_device_id !== deviceId || state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
     return state;
   }
   private async openState(tx: Transaction<DB>, gameId: string) {
@@ -74,8 +74,8 @@ export class LiveService {
 
   async start(user: string, gameId: string, dto: LiveStartDto) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    const existing = await tx.selectFrom('league.game_live_states').select(['scorer_device_id', 'finished_at']).where('game_id', '=', gameId).executeTakeFirst();
-    if (game.status === 'live' && existing?.scorer_device_id === dto.deviceId) return;
+    const existing = await tx.selectFrom('league.game_live_states').select(['scorer_device_id', 'scorer_user_id', 'finished_at']).where('game_id', '=', gameId).executeTakeFirst();
+    if (game.status === 'live' && existing?.scorer_device_id === dto.deviceId && existing.scorer_user_id === user) return;
     if (game.status !== 'scheduled') throw new ConflictException(game.status === 'live' ? SCORER_MOVED : 'This game already has a final score');
     if (!game.home_season_team_id || !game.away_season_team_id) throw new BadRequestException('Both teams must be known before the game starts');
     await tx.insertInto('league.game_live_states').values({ game_id: gameId, period: 1, period_count: dto.periodCount, period_minutes: dto.periodMinutes, overtime_minutes: dto.overtimeMinutes,
@@ -95,7 +95,7 @@ export class LiveService {
   // Plays carry IDs made on the device, so a batch sent again after a lost response is not counted twice.
   async record(user: string, gameId: string, deviceId: string, events: LiveEventDto[]) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    await this.liveState(tx, gameId, deviceId);
+    await this.liveState(tx, gameId, deviceId, user);
     const sides = [game.home_season_team_id, game.away_season_team_id];
     const rosters = await tx.selectFrom('league.rosters').select(['id', 'season_team_id']).where('season_team_id', 'in', sides.filter((id): id is string => !!id)).execute();
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
@@ -127,7 +127,7 @@ export class LiveService {
 
   async undo(user: string, gameId: string, deviceId: string, eventId: string) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
-    await this.liveState(tx, gameId, deviceId);
+    await this.liveState(tx, gameId, deviceId, user);
     const event = await tx.selectFrom('league.game_events').select(['id', 'kind', 'voided_at']).where('id', '=', eventId).where('game_id', '=', gameId).executeTakeFirst();
     if (!event) throw new NotFoundException();
     if (event.kind === 'period_end') throw new BadRequestException('A period change cannot be undone');
@@ -142,8 +142,7 @@ export class LiveService {
 
   async participation(user: string, gameId: string, dto: LiveParticipationDto) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    const state = await this.liveState(tx, gameId, dto.deviceId);
-    if (state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
+    await this.liveState(tx, gameId, dto.deviceId, user);
     const roster = await tx.selectFrom('league.rosters').select('season_team_id').where('id', '=', dto.rosterId).executeTakeFirst();
     if (!roster || ![game.home_season_team_id, game.away_season_team_id].includes(roster.season_team_id)) throw new BadRequestException('Choose a player from this game.');
     if (dto.status !== 'played') {
@@ -158,8 +157,7 @@ export class LiveService {
 
   async correct(user: string, gameId: string, eventId: string, dto: LiveCorrectionDto) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    const state = await this.liveState(tx, gameId, dto.deviceId);
-    if (state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
+    const state = await this.liveState(tx, gameId, dto.deviceId, user);
     const original = await tx.selectFrom('league.game_events').selectAll().where('id', '=', eventId).where('game_id', '=', gameId).executeTakeFirst();
     if (!original) throw new NotFoundException();
     const event = dto.event;
@@ -219,7 +217,7 @@ export class LiveService {
   // Regulation periods follow each other; after the last one, another period is overtime and only allowed when tied.
   async nextPeriod(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
-    const state = await this.liveState(tx, gameId, deviceId);
+    const state = await this.liveState(tx, gameId, deviceId, user);
     if (state.period >= 20) throw new BadRequestException('A game cannot have more periods');
     if (state.period >= state.period_count) {
       const current = await this.snapshot(gameId, tx);
@@ -235,7 +233,7 @@ export class LiveService {
   // and replaces the game's player stats with the totals of its plays, flagging the winning team's best player.
   async finish(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    const state = await this.liveState(tx, gameId, deviceId);
+    const state = await this.liveState(tx, gameId, deviceId, user);
     if (state.period < state.period_count) throw new BadRequestException('Play every regulation period before finishing the game');
     const current = await this.snapshot(gameId, tx);
     if (current.home.score === current.away.score) throw new BadRequestException('The score is tied. Start overtime to decide the game.');
@@ -269,5 +267,3 @@ export class LiveService {
       clock_device_id: null, clock_user_id: null, clock_seen_at: null, clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
   }); return this.snapshot(gameId); }
 }
-
-

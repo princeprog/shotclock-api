@@ -47,7 +47,8 @@ describe('organization access', () => {
 
   it('defaults to invite-only, keeps rename, and only allows legacy lifecycle operations when disabled', async () => {
     delete process.env.INVITE_ONLY;
-    const { league, queries } = setup((sql) => sql.includes('"league"."organizations"') ? [{ name: 'Club', suspended_at: null }] : []);
+    const { league, queries } = setup((sql) => sql.includes('"league"."organizations"') ? [{ name: 'Club', suspended_at: null }]
+      : sql.includes('"auth"."users"') ? [{ email: 'owner@example.test' }] : []);
     await expect(league.createOrganization('owner', { name: 'Club' })).rejects.toThrow(ForbiddenException);
     await expect(league.archiveOrganization('owner', 'org', true)).rejects.toThrow(ForbiddenException);
     await expect(league.archiveOrganization('owner', 'org', false)).rejects.toThrow(ForbiddenException);

@@ -15,7 +15,7 @@ export type Snapshot = { leagueIds: string[]; slugs: string[] };
 
 export function routeResource(method: string, path: string): { resource: Resource; id: string } | null {
   if (['GET', 'HEAD', 'OPTIONS'].includes(method) || DIAGNOSTIC_ROUTE.test(path) || LIVE_PLAY_ROUTE.test(path)) return null;
-  const match = ROUTE.exec(path);
+  const match = ROUTE.exec(path.replace(/^\/admin\/organizations\//, '/league/organizations/'));
   if (!match || !RESOURCES.has(match[1])) return null;
   return { resource: match[1] as Resource, id: match[2].toLowerCase() };
 }
@@ -92,12 +92,22 @@ export class WebsiteRevalidationService {
 
   async send(tags: string[]) {
     if (!this.url || !this.secret) return;
-    const response = await fetch(this.url, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${this.secret}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ tags }),
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!response.ok) this.logger.warn(`Website refresh returned ${response.status}`);
+    // The public site's revalidation endpoint accepts up to 50 tags per call.
+    for (let start = 0; start < tags.length; start += 50) {
+      const body = JSON.stringify({ tags: tags.slice(start, start + 50) });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await fetch(this.url, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${this.secret}`, 'content-type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(2000),
+        }).catch(() => null);
+        if (response?.ok) break;
+        if (attempt === 1 || (response && response.status < 500 && response.status !== 429)) {
+          this.logger.warn(`Website refresh batch failed (${response?.status ?? 'unreachable'})`);
+          break;
+        }
+      }
+    }
   }
 }
