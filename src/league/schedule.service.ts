@@ -3,6 +3,7 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import { DatabaseService } from '../database/database.service';
 import { ensureNotArchived } from '../common/request-scope';
 import type { DB } from '../database/db';
+import { requireActiveOrganization } from './league.service';
 import { PlayoffOptionsDto, PlayoffSaveDto, ScheduleAvailabilityRequestDto, SchedulePreviewDto, ScheduleSaveDto, SeasonSchedulePreviewDto, SeasonScheduleSaveDto, SeasonScheduleSuggestDto } from './league.dto';
 import { estimateCourtCapacity, planSchedule, teamGameCapacity, roundRobin, scheduleIssues, scheduleMatches, SchedulePlacementError, suggestSlots, validateSchedule, type ExistingGame, type ScheduleAvailability, type ScheduleGame, type ScheduleIssue, type ScheduleMatch } from './schedule-algorithm';
 import { calculateStandings } from './standings';
@@ -35,10 +36,9 @@ export class ScheduleService {
       .select(['d.id as divisionId', 's.id as seasonId', 's.league_id as leagueId', 'l.time_zone as leagueTimeZone', 's.status',
         sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
       .where('d.id', '=', divisionId).where('o.owner_user_id', '=', user);
-    if (lock) query = query.forUpdate('s');
-    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt']).executeTakeFirst();
-    if (!found) throw new NotFoundException();
-    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...context } = found;
+    if (lock) query = query.forUpdate('s').forShare('o');
+    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt', 'o.suspended_at']).executeTakeFirst();
+    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...context } = requireActiveOrganization(found);
     ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organizationArchivedAt);
     return context;
   }
@@ -202,10 +202,9 @@ export class ScheduleService {
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .select(['s.id as seasonId', 's.league_id as leagueId', 'l.time_zone as leagueTimeZone', 's.status', sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
       .where('s.id', '=', seasonId).where('o.owner_user_id', '=', user);
-    if (lock) query = query.forUpdate('s');
-    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt']).executeTakeFirst();
-    if (!found) throw new NotFoundException();
-    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...season } = found;
+    if (lock) query = query.forUpdate('s').forShare('o');
+    const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organizationArchivedAt', 'o.suspended_at']).executeTakeFirst();
+    const { seasonArchivedAt, leagueArchivedAt, organizationArchivedAt, ...season } = requireActiveOrganization(found);
     ensureNotArchived(seasonArchivedAt, leagueArchivedAt, organizationArchivedAt);
     return season;
   }

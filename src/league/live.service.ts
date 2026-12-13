@@ -3,7 +3,7 @@ import { sql, type Kysely, type Transaction, type UpdateObject } from 'kysely';
 import { DatabaseService } from '../database/database.service';
 import type { DB } from '../database/db';
 import { ensureNotArchived } from '../common/request-scope';
-import { LeagueService } from './league.service';
+import { LeagueService, requireActiveOrganization } from './league.service';
 import { liveSnapshot } from './live-snapshot';
 import { bestPlayer } from './best-player';
 import type { LiveCorrectionDto, LiveParticipationDto, LiveEventDto, LiveStartDto } from './league.dto';
@@ -25,13 +25,18 @@ export class LiveService {
   private async access(user: string, gameId: string, db: Database, lock = false) {
     let query = db.selectFrom('league.games as g').innerJoin('league.seasons as s', 's.id', 'g.season_id').innerJoin('league.leagues as l', 'l.id', 's.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
-      .leftJoin('league.league_members as m', (join) => join.onRef('m.league_id', '=', 'l.id').on('m.user_id', '=', user))
       .selectAll('g').select(['s.status as season_status', 's.archived_at as season_archived_at', 'l.archived_at as league_archived_at', 'o.archived_at as organization_archived_at',
-        'o.owner_user_id', 'm.id as member_id', 'l.period_count', 'l.period_minutes', 'l.overtime_minutes', 'l.bonus_fouls'])
-      .where('g.id', '=', gameId);
-    if (lock) query = query.forUpdate('g');
-    const game = await query.executeTakeFirst();
-    if (!game || (game.owner_user_id !== user && !game.member_id)) throw new NotFoundException();
+        'o.owner_user_id', 'o.suspended_at', 'l.period_count', 'l.period_minutes', 'l.overtime_minutes', 'l.bonus_fouls'])
+      .where('g.id', '=', gameId)
+      .where((eb) => eb.or([
+        eb('o.owner_user_id', '=', user),
+        // Keep the membership valid through the write, including while waiting for the game lock.
+        eb.exists(eb.selectFrom('league.league_members as m').select('m.id')
+          .whereRef('m.league_id', '=', 'l.id').where('m.user_id', '=', user)
+          .$if(lock, (q) => q.forShare('m'))),
+      ]));
+    if (lock) query = query.forUpdate('g').forShare('o');
+    const game = requireActiveOrganization(await query.executeTakeFirst());
     ensureNotArchived(game.season_archived_at, game.league_archived_at, game.organization_archived_at);
     return game;
   }
@@ -239,7 +244,7 @@ export class LiveService {
     const best = bestPlayer((current.home.score > current.away.score ? current.home : current.away).players);
     if (lines.length) await tx.insertInto('league.player_game_stats').values(lines.map((line) => ({ game_id: gameId, roster_id: line.rosterId, points: line.points, rebounds: line.rebounds,
       assists: line.assists, steals: line.steals, blocks: line.blocks, turnovers: line.turnovers, fouls: line.fouls, best_player: line.rosterId === best?.rosterId }))).execute();
-    const { period_count: _a, period_minutes: _b, overtime_minutes: _c, bonus_fouls: _d, season_status: _e, season_archived_at: _f, league_archived_at: _g, organization_archived_at: _h, owner_user_id: _i, member_id: _j, ...row } = game;
+    const { period_count: _a, period_minutes: _b, overtime_minutes: _c, bonus_fouls: _d, season_status: _e, season_archived_at: _f, league_archived_at: _g, organization_archived_at: _h, owner_user_id: _i, ...row } = game;
     await this.league.recordGameResult(tx, game.season_id, row, { homeScore: current.home.score, awayScore: current.away.score });
     await this.bump(tx, gameId, { finished_at: new Date(), clock_running_since: null, clock_epoch: sql`clock_epoch + 1` });
   }); return this.snapshot(gameId); }
