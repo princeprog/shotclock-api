@@ -246,7 +246,8 @@ export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
 }
 export class LiveStartDto extends LiveDeviceDto {
-  @IsOptional() @IsIn(['stats','game','both']) timingMode?: 'stats' | 'game' | 'both';
+  // New games run both clocks or none. Games already started with only a game clock keep working.
+  @IsOptional() @IsIn(['stats','both']) timingMode?: 'stats' | 'both';
   @IsOptional() @IsInt() @Min(1) @Max(120) fullSeconds?: number;
   @IsOptional() @IsInt() @Min(1) @Max(120) shortSeconds?: number;
   @IsOptional() @IsInt() @Min(1) @Max(600) timeoutSeconds?: number;

@@ -168,6 +168,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const timedGame = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
     const url = `/games/${timedGame.id}/live`;
     const start = {deviceId:deviceA,...format,timingMode:'both'};
+    await post(url+'/start',{...start,timingMode:'game'}).expect(400);
     await post(url+'/start',{...start,shortSeconds:25}).expect(400);
     await post(url+'/start',start).expect(201);
     await post(url+'/clock/claim',{deviceId:deviceB,epoch:1},outsider.auth).expect(404);
