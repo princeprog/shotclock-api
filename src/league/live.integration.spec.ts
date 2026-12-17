@@ -87,9 +87,18 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const listed = (await get(`/seasons/${season.id}/games?scope=season&status=scheduled`).expect(200)).body.items;
     expect(listed).toEqual([expect.objectContaining({ id: game.id, status: 'live', live_scored: true, live_home_score: 3, live_away_score: 2 })]);
     expect((await get(`/seasons/${season.id}/dashboard`).expect(200)).body.live).toEqual([expect.objectContaining({ id: game.id, live_home_score: 3, live_away_score: 2 })]);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('points', hawks.id, roster[hawks.id][0])] }, keeper.auth).expect(400);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, roster[owls.id][0])] }, keeper.auth).expect(400);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, roster[hawks.id][0])] }, keeper.auth).expect(400);
+    // Invalid plays come back with their reason, and the valid play beside them is still saved.
+    const invalid = [play('points', hawks.id, roster[hawks.id][0]), play('rebound', hawks.id, roster[owls.id][0]), play('timeout', hawks.id, roster[hawks.id][0])];
+    const steal = play('steal', owls.id, roster[owls.id][0]);
+    const mixed = (await post(`${live}/events`, { deviceId: deviceA, events: [...invalid, steal] }, keeper.auth).expect(201)).body;
+    expect(mixed.rejected).toEqual([
+      { id: invalid[0].id, error: 'Points must be 1, 2 or 3 for a scoring play' },
+      { id: invalid[1].id, error: 'Choose a player from that team’s roster' },
+      { id: invalid[2].id, error: 'A timeout belongs to the team, not a player' },
+    ]);
+    expect(mixed.plays[0]).toMatchObject({ id: steal.id, kind: 'steal' });
+    await post(`${live}/events/${steal.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201);
+    await post(`${live}/events/${invalid[0].id}/void`, { deviceId: deviceA }, keeper.auth).expect(400);
     expect((await post(`${live}/events/${three.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201)).body.home.score).toBe(0);
 
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
@@ -153,10 +162,12 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const fouler = roster[hawks.id][1];
     const fourFouls = Array.from({ length: 4 }, () => play('foul', hawks.id, fouler));
     await post(`${splitLive}/events`, { deviceId: deviceA, events: fourFouls }).expect(201);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('foul', hawks.id, fouler), play('rebound', hawks.id, fouler)] }).expect(400);
+    // The fifth foul is saved; the rebound after it is rejected because the player fouled out.
     const fifth = play('foul', hawks.id, fouler);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [fifth] }).expect(201);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, fouler, { points: 2 })] }).expect(400);
+    const late = play('rebound', hawks.id, fouler);
+    expect((await post(`${splitLive}/events`, { deviceId: deviceA, events: [fifth, late] }).expect(201)).body.rejected)
+      .toEqual([{ id: late.id, error: 'This player has fouled out, so no more plays can be recorded for them' }]);
+    expect((await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, fouler, { points: 2 })] }).expect(201)).body.rejected).toHaveLength(1);
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, undefined)] }).expect(201);
     await post(`${splitLive}/events/${fifth.id}/void`, { deviceId: deviceA }).expect(201);
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, fouler)] }).expect(201);

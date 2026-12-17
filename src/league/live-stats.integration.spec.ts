@@ -77,7 +77,8 @@ databaseTests('participation and audited corrections', () => {
     await post(`${path}/participation`, { deviceId: randomUUID(), rosterId: roster[0][0], status: 'played' }).expect(409);
     await post(`${path}/participation`, { deviceId: device, rosterId: randomUUID(), status: 'played' }).expect(400);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(201);
-    await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(400);
+    expect((await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(201)).body.rejected)
+      .toEqual([expect.objectContaining({ error: 'Mark this player as played before recording statistics.' })]);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'played' }).expect(201);
     const play = event(); await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(400);

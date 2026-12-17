@@ -153,7 +153,11 @@ export class LiveService {
   }); return this.get(user, gameId); }
 
   // Plays carry IDs made on the device, so a batch sent again after a lost response is not counted twice.
-  async record(user: string, gameId: string, deviceId: string, events: LiveEventDto[]) { await this.db.transaction().execute(async (tx) => {
+  // Each play is checked on its own: valid plays are saved and the rest come back in `rejected` with the reason,
+  // so one bad play in an offline batch never costs the scorer the others.
+  async record(user: string, gameId: string, deviceId: string, events: LiveEventDto[]) {
+    const rejected: { id: string; error: string }[] = [];
+    await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
     const state=await this.liveState(tx, gameId, deviceId, user);
     const sides = [game.home_season_team_id, game.away_season_team_id];
@@ -164,33 +168,40 @@ export class LiveService {
     let sequence = (await tx.selectFrom('league.game_events').select(sql<number>`coalesce(max(sequence), 0)`.as('last')).where('game_id', '=', gameId).executeTakeFirstOrThrow()).last;
     const fouls = new Map((await tx.selectFrom('league.game_events').select(['roster_id', sql<number>`count(*)::int`.as('count')]).where('game_id', '=', gameId)
       .where('kind', '=', 'foul').where('voided_at', 'is', null).where('roster_id', 'is not', null).groupBy('roster_id').execute()).map((row) => [row.roster_id!, row.count]));
+    let saved = 0;
     for (const event of events) {
       if (known.has(event.id)) continue;
-      if(state.timing_mode!=='stats' && (event.period>state.period || (event.clockMs??0)>this.periodLength(state,event.period))) throw new BadRequestException('Invalid play time');
-      if (!sides.includes(event.seasonTeamId)) throw new BadRequestException('A play must belong to one of the two teams');
       const playerKind = (PLAYER_KINDS as readonly string[]).includes(event.kind);
-      if (playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId) throw new BadRequestException('Choose a player from that team’s roster');
-      if (!playerKind && event.rosterId) throw new BadRequestException('A timeout belongs to the team, not a player');
-      if ((event.kind === 'points') !== (event.points !== undefined && event.points !== null)) throw new BadRequestException('Points must be 1, 2 or 3 for a scoring play');
+      const problem = state.timing_mode !== 'stats' && (event.period > state.period || (event.clockMs ?? 0) > this.periodLength(state, event.period)) ? 'Invalid play time'
+        : !sides.includes(event.seasonTeamId) ? 'A play must belong to one of the two teams'
+        : playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId ? 'Choose a player from that team’s roster'
+        : !playerKind && event.rosterId ? 'A timeout belongs to the team, not a player'
+        : (event.kind === 'points') !== (event.points !== undefined && event.points !== null) ? 'Points must be 1, 2 or 3 for a scoring play'
+        : playerKind && dnp.has(event.rosterId!) ? 'Mark this player as played before recording statistics.'
+        : playerKind && (fouls.get(event.rosterId!) ?? 0) >= FOUL_LIMIT ? 'This player has fouled out, so no more plays can be recorded for them'
+        : null;
+      if (problem) { rejected.push({ id: event.id, error: problem }); continue; }
       if (playerKind) {
-        if (dnp.has(event.rosterId!)) throw new BadRequestException('Mark this player as played before recording statistics.');
         await this.markPlayed(tx, gameId, event.rosterId!, user);
-        const count = fouls.get(event.rosterId!) ?? 0;
-        if (count >= FOUL_LIMIT) throw new BadRequestException('This player has fouled out, so no more plays can be recorded for them');
-        if (event.kind === 'foul') fouls.set(event.rosterId!, count + 1);
+        if (event.kind === 'foul') fouls.set(event.rosterId!, (fouls.get(event.rosterId!) ?? 0) + 1);
       }
       sequence += 1;
       await tx.insertInto('league.game_events').values({ id: event.id, game_id: gameId, sequence, kind: event.kind, points: event.kind === 'points' ? event.points! : null, season_team_id: event.seasonTeamId,
         roster_id: playerKind ? event.rosterId! : null, period: event.period, clock_ms: event.clockMs ?? null, recorded_by_user_id: user, device_id: deviceId, client_recorded_at: new Date(event.recordedAt) }).execute();
+      known.add(event.id);
+      saved += 1;
     }
-    await this.bump(tx, gameId);
-  }); return this.get(user, gameId); }
+    if (saved) await this.bump(tx, gameId);
+    });
+    return { ...(await this.get(user, gameId)), rejected };
+  }
 
   async undo(user: string, gameId: string, deviceId: string, eventId: string) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
     await this.liveState(tx, gameId, deviceId, user);
     const event = await tx.selectFrom('league.game_events').select(['id', 'kind', 'voided_at']).where('id', '=', eventId).where('game_id', '=', gameId).executeTakeFirst();
-    if (!event) throw new NotFoundException();
+    // A play the server never saved is a rejected change, not a sign that the game or access is gone.
+    if (!event) throw new BadRequestException('This play was not saved, so there is nothing to undo.');
     if (event.kind === 'period_end') throw new BadRequestException('A period change cannot be undone');
     if (!event.voided_at) await tx.updateTable('league.game_events').set({ voided_at: new Date(), voided_by_user_id: user }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
@@ -220,7 +231,7 @@ export class LiveService {
     const game = await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, dto.deviceId, user);
     const original = await tx.selectFrom('league.game_events').selectAll().where('id', '=', eventId).where('game_id', '=', gameId).executeTakeFirst();
-    if (!original) throw new NotFoundException();
+    if (!original) throw new BadRequestException('This play was not saved, so it cannot be corrected.');
     const event = dto.event;
     if (event.id !== eventId) throw new BadRequestException('The play ID cannot change.');
     const after = { kind: event.kind, points: event.points ?? null, seasonTeamId: event.seasonTeamId, rosterId: event.rosterId ?? null, period: event.period, clockMs: event.clockMs ?? null };
