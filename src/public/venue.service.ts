@@ -15,8 +15,10 @@ export class PairDto {
 }
 
 // Venue credentials authorize the scoreboard only, never rosters or the play history.
+// Venue displays show each player by jersey number only: no names, and players marked as not playing are left out.
 export function scoreboard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
-  const side = (t:typeof game.home) => ({name:t.name, score:t.score,teamFouls:t.teamFouls,inBonus:t.inBonus,timeouts:t.timeouts});
+  const side = (t:typeof game.home) => ({name:t.name, score:t.score,teamFouls:t.teamFouls,inBonus:t.inBonus,timeouts:t.timeouts,
+    players:t.players.filter(p=>p.participation!=='dnp').map(p=>({jersey:p.jersey,points:p.points,fouls:p.fouls}))});
   return {gameId:game.gameId,version:game.version,status:game.status,leagueName:game.leagueName,seasonName:game.seasonName,
     period:game.period,format:game.format,finalScore:game.finalScore,home:side(game.home),away:side(game.away),
     timing:game.timing ? {...game.timing,operator:null}:null};
