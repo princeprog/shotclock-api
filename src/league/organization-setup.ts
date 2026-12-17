@@ -1,4 +1,4 @@
-export const setupStepKeys = ['organization', 'league', 'season', 'venues', 'teams', 'schedule', 'officials'] as const;
+export const setupStepKeys = ['organization', 'league', 'season', 'divisions', 'venues', 'teams', 'schedule', 'officials'] as const;
 export type SetupStepKey = (typeof setupStepKeys)[number];
 export const setupActions = ['start', 'dismiss', 'resume', 'complete'] as const;
 export type SetupAction = (typeof setupActions)[number];
@@ -20,6 +20,8 @@ export function setupSteps(progress: SetupProgress): SetupStep[] {
     organization: progress.started || progress.league,
     league: progress.league,
     season: progress.league && progress.season,
+    // Every new season starts with an Open division, so this step is done unless the owner removes it.
+    divisions: progress.season && progress.divisions.length > 0,
     venues: progress.league && progress.venues > 0,
     teams: progress.season && playable.length > 0,
     schedule: progress.season && playable.length > 0 && playable.every((division) => division.scheduled),
@@ -29,6 +31,7 @@ export function setupSteps(progress: SetupProgress): SetupStep[] {
     organization: true,
     league: true,
     season: done.league,
+    divisions: done.season,
     venues: done.league,
     teams: done.season,
     schedule: done.teams && done.venues,

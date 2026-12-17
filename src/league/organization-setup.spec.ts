@@ -23,6 +23,13 @@ describe('setup steps', () => {
     expect(unlockedKeys(progress({ league: true }))).toEqual(['organization', 'league', 'season', 'venues', 'officials']);
   });
 
+  it('counts the season divisions and opens them once the season exists', () => {
+    expect(unlockedKeys(progress({ league: true }))).not.toContain('divisions');
+    const season = progress({ league: true, season: true, divisions: [{ teams: 0, scheduled: false }] });
+    expect(doneKeys(season)).toEqual(['organization', 'league', 'season', 'divisions']);
+    expect(doneKeys({ ...season, divisions: [] })).not.toContain('divisions');
+  });
+
   it('needs two teams in a division and venues before scheduling', () => {
     const base = { league: true, season: true, divisions: [{ teams: 1, scheduled: false }] };
     expect(doneKeys(progress(base))).not.toContain('teams');
@@ -74,7 +81,7 @@ describe('organization setup access', () => {
     const result = await setup.setup('user', 'org');
     expect(queries[0]).toContain('"owner_user_id" = $');
     expect(result.league).toBeNull();
-    expect(result.steps.map((step) => step.done)).toEqual([false, false, false, false, false, false, false]);
+    expect(result.steps.map((step) => step.done)).toEqual([false, false, false, false, false, false, false, false]);
   });
 
   it('refuses to complete an unfinished setup', async () => {

@@ -671,10 +671,10 @@ databaseTests('league management against isolated PostgreSQL', () => {
     const league = (await post(`/organizations/${org.id}/leagues`, { name: 'Setup league' }).expect(201)).body;
     const season = (await post(`/leagues/${league.id}/seasons`, { name: 'Setup season', startDate: '2027-01-01' }).expect(201)).body;
     await post(`/leagues/${league.id}/venues`, { name: 'Main gym' }).expect(201);
-    expect(await done()).toEqual(['organization', 'league', 'season', 'venues']);
+    expect(await done()).toEqual(['organization', 'league', 'season', 'divisions', 'venues']);
     const open = (await get(`/seasons/${season.id}/divisions`).expect(200)).body[0];
     for (const name of ['Aces', 'Bolts']) await post(`/leagues/${league.id}/teams`, { name, seasonId: season.id, divisionId: open.id }).expect(201);
-    expect(await done()).toEqual(['organization', 'league', 'season', 'venues', 'teams']);
+    expect(await done()).toEqual(['organization', 'league', 'season', 'divisions', 'venues', 'teams']);
     const teams = (await get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body as { id: string }[];
     await db.insertInto('league.division_schedules').values({ division_id: open.id, format: 'single', playoffs: false, third_place: false, team_ids: teams.map((team) => team.id) }).execute();
     const { owner_user_id } = await db.selectFrom('league.organizations').select('owner_user_id').where('id', '=', org.id).executeTakeFirstOrThrow();
