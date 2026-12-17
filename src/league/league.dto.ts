@@ -1,4 +1,5 @@
 import { officialRoles, type OfficialRole } from './official-access';
+import { setupActions, type SetupAction } from './organization-setup';
 import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsDefined, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SLUG_MAX, SLUG_MIN, SLUG_PATTERN } from './slug';
@@ -16,6 +17,9 @@ export class LeagueDto extends NameDto {
   @IsOptional() @IsInt() @Min(1) @Max(30) periodMinutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(15) overtimeMinutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(10) bonusFouls?: number;
+}
+export class SetupActionDto {
+  @IsIn(setupActions) action!: SetupAction;
 }
 export class ArchivedFilterDto {
   @IsOptional() @IsIn(['true', 'false']) archived?: 'true' | 'false';

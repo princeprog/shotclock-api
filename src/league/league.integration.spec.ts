@@ -651,4 +651,43 @@ databaseTests('league management against isolated PostgreSQL', () => {
     expect(await stage()).toEqual({ stage: 'complete', nextGame: null, champion: 'Comets' });
     await get(`/seasons/${season.id}/dashboard`, other).expect(404);
   });
+  it('tracks a new owner through organization setup', async () => {
+    const owner = await login();
+    const other = await login();
+    const post = (url: string, body: object) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', owner).send(body);
+    const get = (url: string, auth = owner) => request(app.getHttpServer()).get(`/league${url}`).set('Authorization', auth);
+    const patch = (url: string, body: object) => request(app.getHttpServer()).patch(`/league${url}`).set('Authorization', owner).send(body);
+    const db = app.get(DatabaseService).db;
+    const org = (await post('/organizations', { name: 'Setup club' }).expect(201)).body;
+    const setup = `/organizations/${org.id}/setup`;
+    const done = async () => (await get(setup).expect(200)).body.steps.filter((step: { done: boolean }) => step.done).map((step: { key: string }) => step.key);
+    expect(await done()).toEqual([]);
+    await get(setup, other).expect(404);
+    await patch(setup, { action: 'complete' }).expect(409);
+    await patch(setup, { action: 'finish' }).expect(400);
+    expect((await patch(setup, { action: 'start' }).expect(200)).body.state.startedAt).toBeTruthy();
+    expect(await done()).toEqual(['organization']);
+
+    const league = (await post(`/organizations/${org.id}/leagues`, { name: 'Setup league' }).expect(201)).body;
+    const season = (await post(`/leagues/${league.id}/seasons`, { name: 'Setup season', startDate: '2027-01-01' }).expect(201)).body;
+    await post(`/leagues/${league.id}/venues`, { name: 'Main gym' }).expect(201);
+    expect(await done()).toEqual(['organization', 'league', 'season', 'venues']);
+    const open = (await get(`/seasons/${season.id}/divisions`).expect(200)).body[0];
+    for (const name of ['Aces', 'Bolts']) await post(`/leagues/${league.id}/teams`, { name, seasonId: season.id, divisionId: open.id }).expect(201);
+    expect(await done()).toEqual(['organization', 'league', 'season', 'venues', 'teams']);
+    const teams = (await get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body as { id: string }[];
+    await db.insertInto('league.division_schedules').values({ division_id: open.id, format: 'single', playoffs: false, third_place: false, team_ids: teams.map((team) => team.id) }).execute();
+    const { owner_user_id } = await db.selectFrom('league.organizations').select('owner_user_id').where('id', '=', org.id).executeTakeFirstOrThrow();
+    await db.insertInto('league.invitations').values({ league_id: league.id, email: 'expired@example.test', role: 'timekeeper', token_hash: randomUUID(), invited_by_user_id: owner_user_id, expires_at: new Date(Date.now() - 1000) }).execute();
+    expect(await done()).not.toContain('officials');
+    await db.insertInto('league.invitations').values({ league_id: league.id, email: 'official@example.test', role: 'timekeeper', token_hash: randomUUID(), invited_by_user_id: owner_user_id, expires_at: new Date(Date.now() + 86_400_000) }).execute();
+
+    const ready = (await get(setup).expect(200)).body;
+    expect(ready).toMatchObject({ organization: { id: org.id, name: 'Setup club' }, league: { id: league.id }, season: { id: season.id, status: 'draft' }, venues: 1, officials: 1, divisions: [{ id: open.id, teams: 2, scheduled: true }] });
+    expect(ready.steps.every((step: { done: boolean }) => step.done)).toBe(true);
+    expect((await patch(setup, { action: 'dismiss' }).expect(200)).body.state.dismissedAt).toBeTruthy();
+    const finished = (await patch(setup, { action: 'complete' }).expect(200)).body.state;
+    expect(finished.dismissedAt).toBeNull();
+    expect(finished.completedAt).toBeTruthy();
+  });
 });

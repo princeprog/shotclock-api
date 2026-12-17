@@ -338,6 +338,9 @@ export interface LeagueOrganizations {
   id: Generated<string>;
   name: string;
   owner_user_id: string;
+  setup_completed_at: Timestamp | null;
+  setup_dismissed_at: Timestamp | null;
+  setup_started_at: Timestamp | null;
   suspended_at: Timestamp | null;
   suspended_by_admin_id: string | null;
   suspension_reason: string | null;
