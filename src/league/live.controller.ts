@@ -26,12 +26,10 @@ export class LiveController {
     return this.venue.create(id,await this.user(h));
   }
   @Get('displays') async displays(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string){
-    await this.live.authorize(await this.user(h),id);
-    return this.venue.list(id);
+    return this.venue.list(id,await this.user(h));
   }
   @Delete('displays/:grantId') async revoke(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string,@Param('grantId',ParseUUIDPipe) grant:string){
-    await this.live.authorize(await this.user(h),id);
-    return this.venue.revoke(id,grant);
+    return this.venue.revoke(id,grant,await this.user(h));
   }
   @Post('clock/claim') async claimClock(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id:string, @Body() dto:ClaimDto) {
     return this.live.clock(await this.user(h),id,'claim',dto);

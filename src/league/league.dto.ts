@@ -1,3 +1,4 @@
+import { officialRoles, type OfficialRole } from './official-access';
 import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsDefined, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SLUG_MAX, SLUG_MIN, SLUG_PATTERN } from './slug';
@@ -226,7 +227,11 @@ export class SeasonScheduleSuggestDto extends SchedulePreviewDto {
   @IsDefined() @ValidateNested() @Type(() => ScheduleSuggestTargetDto) target!: ScheduleSuggestTargetDto;
 }
 
+export class OfficialRoleDto {
+  @IsIn(officialRoles) role!: OfficialRole;
+}
 export class InvitationDto {
+  @ValidateIf((_object, value) => value !== undefined) @IsIn(officialRoles) role?: OfficialRole;
   @IsEmail() @MaxLength(320) email!: string;
 }
 export class InvitationTokenDto {

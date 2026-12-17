@@ -15,7 +15,7 @@ const suspended = { suspended_at: new Date() };
 const denial = { status: 403, response: { code: 'ORGANIZATION_SUSPENDED', message: 'Organization suspended' } };
 const keeper = { id: 'keeper', email: 'keeper@example.test', emailVerified: true };
 const invitation = {
-  id: 'invite', league_id: 'league', league_name: 'Summer', organization_name: 'Club',
+  id: 'invite', role: 'statistician', league_id: 'league', league_name: 'Summer', organization_name: 'Club',
   email: keeper.email, expires_at: new Date(Date.now() + 86_400_000), suspended_at: null,
 };
 
@@ -66,6 +66,7 @@ describe('organization access', () => {
     process.env.INVITE_ONLY = 'false';
     const { league, live, schedule, scorekeepers, queries } = setup((sql) => {
       if (!sql.includes('"suspended_at"')) return [];
+      if (sql.includes('league.league_members m')) return [{ ...suspended, role: 'scorekeeper' }];
       return sql.includes('"organization_players"') ? [{ suspended_at: null }, suspended] : [suspended];
     });
     await expect(league.getSeasonTeam('owner', 'team')).rejects.toMatchObject(denial);
@@ -76,7 +77,7 @@ describe('organization access', () => {
     await expect(schedule.seasonStatus('owner', 'season')).rejects.toMatchObject(denial);
     await expect(live.claim('keeper', 'game', 'device')).rejects.toMatchObject(denial);
     await expect(scorekeepers.list('owner', 'league')).rejects.toMatchObject(denial);
-    expect(queries.join(' ')).toContain('for share of "m"');
+    expect(queries.join(' ')).toMatch(/from league\.league_members m where [^)]*for share/);
     expect(queries.join(' ')).toContain('for update of "g" for share of "o"');
     expect(queries.some((sql) => /^(insert|delete|update)/.test(sql))).toBe(false);
   });
@@ -105,13 +106,13 @@ describe('organization access', () => {
     });
     await expect(league.organizations('owner')).resolves.toEqual([org]);
     expect(queries[0]).toContain('select "id", "name", "archived_at", "suspended_at"');
-    await expect(scorekeepers.scorekeeping('keeper')).resolves.toEqual({ leagues: [active], games: [], suspendedCount: 1 });
+    await expect(scorekeepers.scorekeeping('keeper')).resolves.toEqual({ leagues: [{ ...active, permissions: { score: true, clock: true, displays: true, reopen: false } }], games: [], suspendedCount: 1 });
   });
 
   it('reports a suspended invitation and checks again under lock before granting membership', async () => {
     const { scorekeepers, queries } = setup(() => [{ ...invitation, ...suspended, accountExists: true }]);
     await expect(scorekeepers.lookup('test')).resolves.toEqual({
-      type: 'scorekeeper', leagueName: 'Summer', organizationName: 'Club', email: keeper.email, accountExists: true, status: 'suspended',
+      type: 'scorekeeper', role: 'statistician', leagueName: 'Summer', organizationName: 'Club', email: keeper.email, accountExists: true, status: 'suspended',
     });
     await expect(scorekeepers.accept(keeper, 'test')).rejects.toMatchObject(denial);
     await expect(scorekeepers.accept({ ...keeper, email: 'other@example.test' }, 'test')).rejects.toThrow(NotFoundException);
@@ -122,7 +123,7 @@ describe('organization access', () => {
   it('joins the registration transaction without opening or committing another one', async () => {
     const { db, queries, scorekeepers } = setup(() => [invitation]);
     await db.transaction().execute(async (tx) => {
-      await expect(scorekeepers.accept(keeper, 'test', tx)).resolves.toEqual({ leagueId: 'league', leagueName: 'Summer' });
+      await expect(scorekeepers.accept(keeper, 'test', tx)).resolves.toEqual({ role: 'statistician', leagueId: 'league', leagueName: 'Summer' });
       expect(queries).not.toContain('commit');
     });
     expect(queries.filter((sql) => sql === 'commit')).toHaveLength(1);

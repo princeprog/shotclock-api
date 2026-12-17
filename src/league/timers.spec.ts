@@ -3,6 +3,14 @@ import { advance, initialTimers, reading } from './timers';
 describe('venue clocks', () => {
   const base = initialTimers(60000, 60, 24, 14);
   const run = advance(base, 'start', 1000);
+  it('resets and holds the configured full shot clock until the inbound', () => {
+    const live = advance(initialTimers(60000, 60, 30, 20), 'start', 1000);
+    const held = advance(advance(live, 'hideShot', 2000), 'resetAndHold', 4000);
+    expect(held.shot).toMatchObject({ ms: 30000, visible: true, armed: false, since: null });
+    expect(reading(held, 9000)).toMatchObject({ game: 52000, shot: 30000 });
+    expect(reading(advance(held, 'resumeShot', 9000), 10000)).toMatchObject({ game: 51000, shot: 29000 });
+    expect(() => advance(initialTimers(60000, 60), 'resetAndHold', 1000)).toThrow();
+  });
   it('lets the game continue after shot expiry and resets during play', () => {
     expect(reading(run, 26000)).toMatchObject({ game: 35000, shot: 0 });
     const next = advance(run, 'short', 26000);

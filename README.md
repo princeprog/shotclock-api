@@ -2,6 +2,8 @@
 
 ## Optional game clocks
 
+Deploy the API before enabling the updated organizer controls. The `resetAndHold` clock command restores the full shot duration, shows it and holds it until `resumeShot` or a normal reset. The game clock continues in its current state. One command ID covers the reset and hold, including offline retries.
+
 Apply `pnpm migrate:latest` before deploying the API and regenerate database types with `pnpm generate:schema` when developing. Migration `1797142543740_venue_timing` leaves all existing games in statistics-only mode. Retain live scoring grants and grant the runtime role SELECT and INSERT on `league.timing_commands` and SELECT, INSERT and UPDATE on both `league.game_shot_clocks` and `league.venue_displays`.
 
 Deploy the organizer and spectator clients, including their streaming gateways. Set `ENABLE_GAME_TIMING=true` on each API instance to allow timed starts and private display creation. This is off by default. Disable the flag to stop new starts with timing and new grants. Existing timed games stay operable. Keep the schema in place to preserve command history and active games.
@@ -34,7 +36,7 @@ The schema migration up/down test uses a separate, empty disposable database mat
 
 The authenticated `/league` API provides organization, league, season, division, team, season-team, player, roster, venue, game, score, standings, and dashboard endpoints. See `src/league/league.controller.ts` and `league.dto.ts` for paths and request fields. Every operation validates the session and checks ownership through the organization; inaccessible resources return 404.
 
-Seasons transition from draft to active to completed; an active season without recorded results can return to draft. Each new season starts with an Open division; teams register once per division and games and standings stay within that division. Age-limited divisions compare player birth dates against the season start date; `minAge` is inclusive, `maxAge` is exclusive, and a division may use either or both. Reusable organization players can hold one roster registration per season; draft corrections are allowed and activation locks transfers. Completion requires at least one game and every game to be final; scores can be corrected afterward. Owners invite scorekeepers per league (`src/league/scorekeepers.*`), and owners and scorekeepers score games live through `/league/games/:id/live` (`live.service.ts`): start, record plays, undo, period, take over, finish into the normal result path, and owner-only reopen. Certificate uploads are excluded; empty draft divisions, roster registrations, and team registrations without players or games can be removed. Organizations, leagues and seasons without results can be deleted with a typed-name confirmation; ones with results are archived (read-only, restorable) and can later be deleted permanently. Unused teams, players and venues can be deleted. Leagues store an optional IANA time zone. Authenticated users can update their name, password, other sessions and email (confirmed by link), and delete their account once they own no organizations. Draft team registrations can move between divisions if their players are eligible and no games depend on them. `src/league/league.integration.spec.ts` runs with the same disposable database settings as the authentication integration suite.
+Seasons transition from draft to active to completed; an active season without recorded results can return to draft. Each new season starts with an Open division; teams register once per division and games and standings stay within that division. Age-limited divisions compare player birth dates against the season start date; `minAge` is inclusive, `maxAge` is exclusive, and a division may use either or both. Reusable organization players can hold one roster registration per season; draft corrections are allowed and activation locks transfers. Completion requires at least one game and every game to be final; scores can be corrected afterward. Owners invite officials per league (`src/league/scorekeepers.*`), and owners, scorekeepers and statisticians score games live through `/league/games/:id/live` (`live.service.ts`): start, record plays, undo, period, take over, finish into the normal result path, and owner-only reopen. Certificate uploads are excluded; empty draft divisions, roster registrations, and team registrations without players or games can be removed. Organizations, leagues and seasons without results can be deleted with a typed-name confirmation; ones with results are archived (read-only, restorable) and can later be deleted permanently. Unused teams, players and venues can be deleted. Leagues store an optional IANA time zone. Authenticated users can update their name, password, other sessions and email (confirmed by link), and delete their account once they own no organizations. Draft team registrations can move between divisions if their players are eligible and no games depend on them. `src/league/league.integration.spec.ts` runs with the same disposable database settings as the authentication integration suite.
 
 Team creation accepts `divisionIds` to register a new team in one or more divisions in a single transaction. Each registration has a separate roster. The existing single `divisionId` remains supported; a player record can still join only one roster per season.
 
@@ -96,3 +98,20 @@ Game and shot clocks and the clock-operator role are retired. Start accepts devi
 Scorers manage periods manually; legacy running clocks never prevent period advancement or finishing. New plays may omit clockMs or send null. Historical event times remain available. Existing timing schema and migrations are retained without destructive changes for rollback. Deploy the admin app, API and public website together; a rollback to clock operation requires checking venue time first.
 
 Verify with `node scripts/test-live-stats.cjs`: it provisions and cleans up an isolated database, exercises migration up/down/up, and tests statistics, corrections, retired routes and legacy live games.
+
+## League official roles
+
+Apply `1797167275391_official_roles` before issuing specialist invitations. Replace every older API instance before enabling invitations, because older builds grant all league members scoring and clock access. Existing scorekeepers retain full game duties. The migration refuses to roll back while either table contains a specialist role.
+
+Owners choose **Leagues → Game officials** to invite an email address, replace or cancel an invitation, change a role or remove access. Each person has one role across that league's active seasons.
+
+| Role | Start, score, correct and finish | Operate clocks and manage spectator displays | Manage officials and reopen |
+| --- | --- | --- | --- |
+| Organization owner | Yes | Yes | Yes |
+| Scorekeeper | Yes | Yes | No |
+| Statistician | Yes | No | No |
+| Timekeeper | No | Yes | No |
+
+The statistician records team timeouts and advances periods with read-only clocks. The timekeeper handles the game, shot and timeout clocks, possession and buzzer. The timekeeper waits for a timed game to start and receives scoreboard data without players, statistics or event history.
+
+The API enforces duties on reads and writes. Revocation releases affected devices and invalidates their clock commands in the membership transaction. See [live scoring](../docs/features/live-scoring.md).

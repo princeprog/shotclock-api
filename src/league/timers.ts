@@ -1,6 +1,6 @@
 // Pure timing rules mirrored by the offline operator. All timestamps use server milliseconds.
 export const actions = [
-  'start','pause','setGame','full','short','setShot','holdShot','resumeShot',
+  'start','pause','setGame','full','short','resetAndHold','setShot','holdShot','resumeShot',
   'hideShot','showShot','timeout','holdTimeout','resumeTimeout','cancelTimeout',
   'home','away','clear','buzz',
 ] as const;
@@ -57,8 +57,12 @@ export function advance(state: Timers, action: Action, at: number, ms?: number):
     default:
       valid(shot,'No shot clock for this game.');
       switch (action) {
-        case 'full': case 'short':
-          shot.armed = shot.visible = true; shot.ms = shot[action]; shot.since = running ? at : null; break;
+        case 'full': case 'short': case 'resetAndHold':
+          shot.visible = true;
+          shot.armed = action !== 'resetAndHold';
+          shot.ms = action === 'short' ? shot.short : shot.full;
+          shot.since = running && shot.armed ? at : null;
+          break;
         case 'setShot':
           valid(shot.since === null && ms !== undefined && Number.isInteger(ms) && ms >= 0 && ms <= shot.full,'Pause and enter valid shot time.');
           shot.ms = ms; break;
