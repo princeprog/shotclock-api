@@ -210,6 +210,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await post(url+'/clock/heartbeat',{deviceId:deviceB,epoch:3}).expect(409);
     await post(url+'/clock/heartbeat',{deviceId:deviceA,epoch:4}).expect(201);
     const inbound = { ...clock, deviceId: deviceA, epoch: 4, commandId: randomUUID(), revision: 5, at: Date.now(), action: 'resetAndHold' };
+    await post(url+'/clock/commands',{...inbound,action:'hideShot'}).expect(400);
     await post(url+'/clock/commands',inbound).expect(201);
     const replay = (await post(url+'/clock/commands',inbound).expect(201)).body;
     expect(replay.timing.revision).toBe(6);
