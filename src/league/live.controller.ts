@@ -7,7 +7,7 @@ import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, UseGuards, 
 import { AuthService } from '../auth/auth.service';
 import { PublicRevalidationInterceptor } from '../public/public-revalidation.interceptor';
 import { LeagueRateLimitGuard } from './league-rate-limit.guard';
-import { LiveCorrectionDto, LiveDeviceDto, LiveEventsDto, LiveParticipationDto, LiveStartDto } from './league.dto';
+import { LiveCancelDto, LiveCorrectionDto, LiveDeviceDto, LiveEventsDto, LiveParticipationDto, LiveStartDto } from './league.dto';
 import { LiveService } from './live.service';
 
 @Controller('league/games/:id/live')
@@ -44,6 +44,7 @@ export class LiveController {
     return this.live.clock(await this.user(h),id,'heartbeat',dto);
   }
   @Post('start') async start(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LiveStartDto) { return this.live.start(await this.user(h), id, dto); }
+  @Post('cancel') async cancel(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LiveCancelDto) { return this.live.cancel(await this.user(h), id, dto); }
   @Post('claim') async claim(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LiveDeviceDto) { return this.live.claim(await this.user(h), id, dto.deviceId); }
   @Post('events') async events(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: LiveEventsDto) { return this.live.record(await this.user(h), id, dto.deviceId, dto.events); }
   @Get('events') async history(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.live.history(await this.user(h), id); }

@@ -291,4 +291,49 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await get(table,keeper.auth).expect(404);
     expect((await get(table).expect(200)).body.timing.operator).toBeNull();
   });
+  it('cancels a game started by mistake, and leaves discarding recorded plays to the owner', async () => {
+    const owner = await account();
+    const post = (url: string, body: object, auth = owner.auth) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', auth).send(body);
+    const get = (url: string, auth = owner.auth) => request(app.getHttpServer()).get(`/league${url}`).set('Authorization', auth);
+    const db = app.get(DatabaseService).db;
+    const org = (await post('/organizations', { name: 'Cancel org' }).expect(201)).body;
+    const league = (await post(`/organizations/${org.id}/leagues`, { name: 'Cancel league' }).expect(201)).body;
+    const season = (await post(`/leagues/${league.id}/seasons`, { name: 'Cancel season', startDate: '2026-01-01' }).expect(201)).body;
+    const open = (await get(`/seasons/${season.id}/divisions`).expect(200)).body[0];
+    for (const name of ['Hawks', 'Owls']) await post(`/leagues/${league.id}/teams`, { name, seasonId: season.id, divisionId: open.id }).expect(201);
+    const [hawks, owls] = (await get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body as { id: string }[];
+    const player = (await post(`/organizations/${org.id}/players`, { firstName: 'Player', lastName: 'One', dateOfBirth: '2000-01-01' }).expect(201)).body;
+    const rosterId = (await post(`/season-teams/${hawks.id}/roster`, { playerId: player.id, jerseyNumber: 7 }).expect(201)).body.id;
+    await post(`/seasons/${season.id}/status`, { status: 'active' }).expect(201);
+    const game = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
+    const keeperEmail = `keeper-${randomUUID()}@example.test`;
+    await post(`/leagues/${league.id}/invitations`, { email: keeperEmail }).expect(201);
+    const keeper = await account(keeperEmail);
+    await post('/invitations/accept', { token: invitations.find((item) => item.email === keeperEmail)!.token }, keeper.auth).expect(201);
+    const live = `/games/${game.id}/live`;
+    const format = { periodCount: 4, periodMinutes: 10, overtimeMinutes: 5, bonusFouls: 5, timingMode: 'both', controlClock: true };
+    const device = randomUUID();
+    const status = async () => (await db.selectFrom('league.games').select('status').where('id', '=', game.id).executeTakeFirstOrThrow()).status;
+
+    // With nothing recorded, the scorer undoes the start from the scoring device, clocks and all.
+    await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 0 }, keeper.auth).expect(409);
+    expect((await post(`${live}/cancel`, { deviceId: device, plays: 0 }, keeper.auth).expect(201)).body).toMatchObject({ status: 'scheduled', live: false, timing: null });
+    expect(await status()).toBe('scheduled');
+    expect(await db.selectFrom('league.game_live_states').select('game_id').where('game_id', '=', game.id).executeTakeFirst()).toBeUndefined();
+    expect(await db.selectFrom('league.game_shot_clocks').select('game_id').where('game_id', '=', game.id).executeTakeFirst()).toBeUndefined();
+    await post(`${live}/cancel`, { deviceId: device, plays: 0 }, keeper.auth).expect(400);
+
+    // Once plays exist, only the owner can discard them, and only the number they were shown.
+    await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201);
+    const basket = { id: randomUUID(), kind: 'points', points: 2, seasonTeamId: hawks.id, rosterId, period: 1, clockMs: 500000, recordedAt: new Date().toISOString() };
+    expect((await post(`${live}/events`, { deviceId: device, events: [basket] }, keeper.auth).expect(201)).body).toMatchObject({ recordedPlays: 1 });
+    await post(`${live}/cancel`, { deviceId: device, plays: 1 }, keeper.auth).expect(403);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 0 }).expect(409);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 1 }).expect(201);
+    expect(await status()).toBe('scheduled');
+    expect(await db.selectFrom('league.game_events').select('id').where('game_id', '=', game.id).execute()).toHaveLength(0);
+    expect(await db.selectFrom('league.game_participation').select('roster_id').where('game_id', '=', game.id).execute()).toHaveLength(0);
+    expect((await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201)).body).toMatchObject({ status: 'live', recordedPlays: 0, home: { score: 0 } });
+  });
 });

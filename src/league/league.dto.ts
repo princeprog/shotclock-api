@@ -245,6 +245,10 @@ export class InvitationTokenDto {
 export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
 }
+// The number of recorded plays the person saw when confirming, so a cancel never discards plays they did not see.
+export class LiveCancelDto extends LiveDeviceDto {
+  @IsInt() @Min(0) @Max(100_000) plays!: number;
+}
 export class LiveStartDto extends LiveDeviceDto {
   // New games run both clocks or none. Games already started with only a game clock keep working.
   @IsOptional() @IsIn(['stats','both']) timingMode?: 'stats' | 'both';

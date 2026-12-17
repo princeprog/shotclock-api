@@ -2,7 +2,7 @@ import { permissionsFor, requireDuty, roleForGame, type Duty } from './official-
 import { scoreboard } from '../public/venue.service';
 import { applyCommand, checkPeriod, control } from './clock-state';
 import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Transaction, type UpdateObject } from 'kysely';
 import { DatabaseService } from '../database/database.service';
 import type { DB } from '../database/db';
@@ -10,7 +10,7 @@ import { ensureNotArchived } from '../common/request-scope';
 import { LeagueService, requireActiveOrganization } from './league.service';
 import { liveSnapshot } from './live-snapshot';
 import { bestPlayer } from './best-player';
-import type { LiveCorrectionDto, LiveParticipationDto, LiveEventDto, LiveStartDto } from './league.dto';
+import type { LiveCancelDto, LiveCorrectionDto, LiveParticipationDto, LiveEventDto, LiveStartDto } from './league.dto';
 
 type Database = Kysely<DB> | Transaction<DB>;
 export const SCORER_MOVED = 'This game is being scored on another device.';
@@ -124,6 +124,26 @@ export class LiveService {
     });
     return kind==='heartbeat' ? {serverNow:Date.now()} : this.get(user, gameId);
   }
+
+  // Cancelling undoes a start: the live record is deleted and the game is scheduled again, so it can be started
+  // later, rescheduled or forfeited. The scorer can cancel while no plays are recorded; discarding plays is the owner's call.
+  async cancel(user: string, gameId: string, dto: LiveCancelDto) { await this.db.transaction().execute(async (tx) => {
+    const game = await this.writable(user, gameId, tx);
+    const owner = game.owner_user_id === user;
+    const state = await tx.selectFrom('league.game_live_states').select(['finished_at', 'scorer_device_id', 'scorer_user_id']).where('game_id', '=', gameId).executeTakeFirst();
+    if (game.status !== 'live' || !state || state.finished_at) throw new BadRequestException('Only a live game can be cancelled');
+    if (!owner && (state.scorer_device_id !== dto.deviceId || state.scorer_user_id !== user)) throw new ConflictException(SCORER_MOVED);
+    const { plays } = await tx.selectFrom('league.game_events').select(sql<number>`count(*)::int`.as('plays')).where('game_id', '=', gameId)
+      .where('kind', '<>', 'period_end').where('voided_at', 'is', null).executeTakeFirstOrThrow();
+    if (plays > 0 && !owner) throw new ForbiddenException('Plays are already recorded, so only the league owner can cancel this game.');
+    if (plays !== dto.plays) throw new ConflictException('The recorded plays changed. Review the game before cancelling it.');
+    // Corrections, clock commands, shot clocks and display pairings go with their parent rows.
+    await tx.deleteFrom('league.game_events').where('game_id', '=', gameId).execute();
+    await tx.deleteFrom('league.game_participation').where('game_id', '=', gameId).execute();
+    await tx.deleteFrom('league.game_live_states').where('game_id', '=', gameId).execute();
+    await tx.updateTable('league.games').set({ status: 'scheduled', updated_at: new Date() }).where('id', '=', gameId).execute();
+    await sql`select pg_notify('game_live', ${gameId})`.execute(tx);
+  }); return this.get(user, gameId); }
 
   // Scoring ownership remains exclusive, including games created by the retired clock operator flow.
   async claim(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {

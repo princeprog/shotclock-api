@@ -4,7 +4,7 @@
 
 Deploy the API before enabling the updated organizer controls. The `resetAndHold` clock command restores the full shot duration, shows it and holds it until `resumeShot` or a normal reset. The game clock continues in its current state. One command ID covers the reset and hold, including offline retries.
 
-Apply `pnpm migrate:latest` before deploying the API and regenerate database types with `pnpm generate:schema` when developing. Migration `1797142543740_venue_timing` leaves all existing games in statistics-only mode. Retain live scoring grants and grant the runtime role SELECT and INSERT on `league.timing_commands` and SELECT, INSERT and UPDATE on both `league.game_shot_clocks` and `league.venue_displays`.
+Apply `pnpm migrate:latest` before deploying the API and regenerate database types with `pnpm generate:schema` when developing. Migration `1797142543740_venue_timing` leaves all existing games in statistics-only mode. Retain live scoring grants, including DELETE on `league.game_live_states`, `league.game_events` and `league.game_participation` for cancelling a live game, and grant the runtime role SELECT and INSERT on `league.timing_commands` and SELECT, INSERT and UPDATE on both `league.game_shot_clocks` and `league.venue_displays`.
 
 Deploy the organizer and spectator clients, including their streaming gateways. Set `ENABLE_GAME_TIMING=true` on each API instance to allow timed starts and private display creation. This is off by default. Disable the flag to stop new starts with timing and new grants. Existing timed games stay operable. Keep the schema in place to preserve command history and active games.
 
