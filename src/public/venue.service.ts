@@ -1,3 +1,6 @@
+import { requireDuty, roleForGame } from '../league/official-access';
+import type { Transaction } from 'kysely';
+import type { DB } from '../database/db';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { IsString, Matches } from 'class-validator';
 import { createHash, randomBytes } from 'node:crypto';
@@ -12,6 +15,7 @@ export class PairDto {
 }
 
 // Venue credentials authorize the scoreboard only, never rosters or the play history.
+// Team totals only. Timekeepers' consoles use this too, so it never carries player data.
 export function scoreboard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
   const side = (t:typeof game.home) => ({name:t.name, score:t.score,teamFouls:t.teamFouls,inBonus:t.inBonus,timeouts:t.timeouts});
   return {gameId:game.gameId,version:game.version,status:game.status,leagueName:game.leagueName,seasonName:game.seasonName,
@@ -19,21 +23,31 @@ export function scoreboard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
     timing:game.timing ? {...game.timing,operator:null}:null};
 }
 
+// Venue displays add each player by jersey number only: no names, and players marked as not playing are left out.
+export function venueBoard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
+  const board = scoreboard(game);
+  const players = (t:typeof game.home) => t.players.filter(p=>p.participation!=='dnp').map(p=>({jersey:p.jersey,points:p.points,fouls:p.fouls}));
+  return {...board, home:{...board.home, players:players(game.home)}, away:{...board.away, players:players(game.away)}};
+}
+
 @Injectable()
 export class VenueService {
   constructor(private readonly store:DatabaseService){}
   private get db(){return this.store.db;}
+  private async authorizeDisplay(tx: Transaction<DB>, gameId: string, user: string, liveOnly = false) {
+    const game = await tx.selectFrom('league.games as g').innerJoin('league.seasons as s','s.id','g.season_id')
+      .innerJoin('league.leagues as l','l.id','s.league_id').innerJoin('league.organizations as o','o.id','l.organization_id')
+      .select(roleForGame(user, true)).where('g.id','=',gameId).where('o.archived_at','is',null)
+      .where('o.suspended_at','is',null).where('l.archived_at','is',null).where('s.archived_at','is',null)
+      .$if(liveOnly,q=>q.where('g.status','=','live')).forUpdate('g').forShare('o').executeTakeFirst();
+    if (!game) throw new NotFoundException();
+    requireDuty(game.role, 'displays');
+  }
   async create(gameId:string,user:string) {
     if(process.env.ENABLE_GAME_TIMING!=='true') throw new NotFoundException();
     const code=secret();
     return this.db.transaction().execute(async tx=>{
-      const game=await tx.selectFrom('league.games as g').innerJoin('league.seasons as s','s.id','g.season_id').innerJoin('league.leagues as l','l.id','s.league_id')
-        .innerJoin('league.organizations as o','o.id','l.organization_id')
-        .select('g.id').where('g.id','=',gameId).where('g.status','=','live').where('o.archived_at','is',null)
-        .where('o.suspended_at','is',null).where('l.archived_at','is',null).where('s.archived_at','is',null)
-        .where(eb=>eb.or([eb('o.owner_user_id','=',user),eb.exists(eb.selectFrom('league.league_members as m').select('m.id').whereRef('m.league_id','=','l.id').where('m.user_id','=',user))]))
-        .forUpdate('g').forShare('o').executeTakeFirst();
-      if(!game) throw new NotFoundException();
+      await this.authorizeDisplay(tx, gameId, user, true);
       const active=await tx.selectFrom('league.venue_displays').select('id').where('game_id','=',gameId)
         .where('revoked_at','is',null).where('expires_at','>',new Date()).limit(20).execute();
       if(active.length>=20) throw new ConflictException('Revoke an unused display first.');
@@ -42,15 +56,21 @@ export class VenueService {
       return {...grant,code};
     });
   }
-  list(id:string) {
-    return this.db.selectFrom('league.venue_displays').select(['id','created_at as createdAt','expires_at as expiresAt',
-      sql<boolean>`session_hash is not null`.as('paired')]).where('game_id','=',id).where('revoked_at','is',null)
-      .where('expires_at','>',new Date()).orderBy('created_at','desc').execute();
+  list(id:string,user:string) {
+    return this.db.transaction().execute(async tx=>{
+      await this.authorizeDisplay(tx,id,user);
+      return tx.selectFrom('league.venue_displays').select(['id','created_at as createdAt','expires_at as expiresAt',
+        sql<boolean>`session_hash is not null`.as('paired')]).where('game_id','=',id).where('revoked_at','is',null)
+        .where('expires_at','>',new Date()).orderBy('created_at','desc').execute();
+    });
   }
-  async revoke(gameId:string,grantId:string) {
-    await this.db.updateTable('league.venue_displays').set({revoked_at:new Date()}).where('id','=',grantId).where('game_id','=',gameId).execute();
-    await sql`select pg_notify('game_live',${gameId})`.execute(this.db);
-    return {revoked:true};
+  revoke(gameId:string,grantId:string,user:string) {
+    return this.db.transaction().execute(async tx=>{
+      await this.authorizeDisplay(tx,gameId,user);
+      await tx.updateTable('league.venue_displays').set({revoked_at:new Date()}).where('id','=',grantId).where('game_id','=',gameId).execute();
+      await sql`select pg_notify('game_live',${gameId})`.execute(tx);
+      return {revoked:true};
+    });
   }
   private async available(gameId:string) {
     const game=await this.db.selectFrom('league.game_live_states as ls').innerJoin('league.games as g','g.id','ls.game_id')
@@ -79,5 +99,5 @@ export class VenueService {
     await this.available(id);
     return grant.id;
   }
-  async board(id:string){return scoreboard(await liveSnapshot(this.db,id,false));}
+  async board(id:string){return venueBoard(await liveSnapshot(this.db,id,false));}
 }

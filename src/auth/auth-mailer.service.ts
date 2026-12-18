@@ -67,10 +67,10 @@ export class AuthMailer {
   }
 
   // The token goes in the URL fragment, like authentication links, so it is not sent to servers or logs.
-  async sendInvitation(email: string, leagueName: string, inviterName: string, token: string): Promise<void> {
+  async sendInvitation(email: string, leagueName: string, inviterName: string, token: string, role: string, organization: string): Promise<void> {
     const url = new URL('/invitations/accept', this.frontend);
     url.hash = new URLSearchParams({ token }).toString();
-    await this.deliver(email, `Keep score for ${leagueName}`, `${inviterName} invited you to keep score for ${leagueName} on Shotclock. This link expires in 7 days: ${url}`);
+    await this.deliver(email, `Join ${leagueName} as a ${role}`, `${inviterName} invited you to join ${leagueName} at ${organization} as a ${role} on Shotclock. This link expires in 7 days. ${url}`);
   }
 
   async sendOwnership(email: string, organization: string, token: string, transfer: boolean) {

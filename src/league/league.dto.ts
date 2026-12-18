@@ -1,3 +1,5 @@
+import { officialRoles, type OfficialRole } from './official-access';
+import { setupActions, type SetupAction } from './organization-setup';
 import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsDefined, IsEmail, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SLUG_MAX, SLUG_MIN, SLUG_PATTERN } from './slug';
@@ -15,6 +17,9 @@ export class LeagueDto extends NameDto {
   @IsOptional() @IsInt() @Min(1) @Max(30) periodMinutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(15) overtimeMinutes?: number;
   @IsOptional() @IsInt() @Min(1) @Max(10) bonusFouls?: number;
+}
+export class SetupActionDto {
+  @IsIn(setupActions) action!: SetupAction;
 }
 export class ArchivedFilterDto {
   @IsOptional() @IsIn(['true', 'false']) archived?: 'true' | 'false';
@@ -226,7 +231,11 @@ export class SeasonScheduleSuggestDto extends SchedulePreviewDto {
   @IsDefined() @ValidateNested() @Type(() => ScheduleSuggestTargetDto) target!: ScheduleSuggestTargetDto;
 }
 
+export class OfficialRoleDto {
+  @IsIn(officialRoles) role!: OfficialRole;
+}
 export class InvitationDto {
+  @ValidateIf((_object, value) => value !== undefined) @IsIn(officialRoles) role?: OfficialRole;
   @IsEmail() @MaxLength(320) email!: string;
 }
 export class InvitationTokenDto {
@@ -236,8 +245,13 @@ export class InvitationTokenDto {
 export class LiveDeviceDto {
   @IsUUID() deviceId!: string;
 }
+// The number of recorded plays the person saw when confirming, so a cancel never discards plays they did not see.
+export class LiveCancelDto extends LiveDeviceDto {
+  @IsInt() @Min(0) @Max(100_000) plays!: number;
+}
 export class LiveStartDto extends LiveDeviceDto {
-  @IsOptional() @IsIn(['stats','game','both']) timingMode?: 'stats' | 'game' | 'both';
+  // New games run both clocks or none. Games already started with only a game clock keep working.
+  @IsOptional() @IsIn(['stats','both']) timingMode?: 'stats' | 'both';
   @IsOptional() @IsInt() @Min(1) @Max(120) fullSeconds?: number;
   @IsOptional() @IsInt() @Min(1) @Max(120) shortSeconds?: number;
   @IsOptional() @IsInt() @Min(1) @Max(600) timeoutSeconds?: number;

@@ -19,8 +19,13 @@ export function timers(s: State, shot?: Shot): Timers {
   };
 }
 
-export function operatorOffline(s: Pick<State,'timing_mode'|'clock_device_id'|'clock_seen_at'>) {
-  return s.timing_mode !== 'stats' && !!s.clock_device_id && (!s.clock_seen_at || Date.now()-s.clock_seen_at.getTime()>15000);
+// Boards stop trusting a running clock soon after its operator goes quiet; a stopped clock can wait longer.
+// The operator's console checks in every 2 s while a clock runs and every 5 s otherwise.
+export const OPERATOR_SILENCE_MS = { running: 6000, stopped: 15000 };
+export function operatorOffline(s: Pick<State,'timing_mode'|'clock_device_id'|'clock_seen_at'|'clock_running_since'|'timeout_since'>, now = Date.now()) {
+  if (s.timing_mode === 'stats' || !s.clock_device_id) return false;
+  const limit = s.clock_running_since || s.timeout_since ? OPERATOR_SILENCE_MS.running : OPERATOR_SILENCE_MS.stopped;
+  return !s.clock_seen_at || now - s.clock_seen_at.getTime() > limit;
 }
 
 export function timingSnapshot(s: State & {operator_name:string|null}, shot: Shot|undefined, internal: boolean) {

@@ -12,10 +12,12 @@ export class ControlDto extends LiveDeviceDto {
 export class ClaimDto extends ControlDto {
   @IsOptional() @IsBoolean() takeover?: boolean;
 }
+// Spectators always see the shot clock, so it can no longer be hidden. Showing it restores one hidden earlier.
+const commandActions = actions.filter((action) => action !== 'hideShot');
 export class CommandDto extends ControlDto {
   @IsUUID() commandId!: string;
   @IsInt() @Min(0) revision!: number;
   @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) at!: number;
-  @IsIn(actions) action!: Action;
+  @IsIn(commandActions) action!: Action;
   @IsOptional() @IsInt() @Min(0) @Max(1800000) ms?: number;
 }

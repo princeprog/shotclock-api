@@ -87,9 +87,18 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const listed = (await get(`/seasons/${season.id}/games?scope=season&status=scheduled`).expect(200)).body.items;
     expect(listed).toEqual([expect.objectContaining({ id: game.id, status: 'live', live_scored: true, live_home_score: 3, live_away_score: 2 })]);
     expect((await get(`/seasons/${season.id}/dashboard`).expect(200)).body.live).toEqual([expect.objectContaining({ id: game.id, live_home_score: 3, live_away_score: 2 })]);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('points', hawks.id, roster[hawks.id][0])] }, keeper.auth).expect(400);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, roster[owls.id][0])] }, keeper.auth).expect(400);
-    await post(`${live}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, roster[hawks.id][0])] }, keeper.auth).expect(400);
+    // Invalid plays come back with their reason, and the valid play beside them is still saved.
+    const invalid = [play('points', hawks.id, roster[hawks.id][0]), play('rebound', hawks.id, roster[owls.id][0]), play('timeout', hawks.id, roster[hawks.id][0])];
+    const steal = play('steal', owls.id, roster[owls.id][0]);
+    const mixed = (await post(`${live}/events`, { deviceId: deviceA, events: [...invalid, steal] }, keeper.auth).expect(201)).body;
+    expect(mixed.rejected).toEqual([
+      { id: invalid[0].id, error: 'Points must be 1, 2 or 3 for a scoring play' },
+      { id: invalid[1].id, error: 'Choose a player from that team’s roster' },
+      { id: invalid[2].id, error: 'A timeout belongs to the team, not a player' },
+    ]);
+    expect(mixed.plays[0]).toMatchObject({ id: steal.id, kind: 'steal' });
+    await post(`${live}/events/${steal.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201);
+    await post(`${live}/events/${invalid[0].id}/void`, { deviceId: deviceA }, keeper.auth).expect(400);
     expect((await post(`${live}/events/${three.id}/void`, { deviceId: deviceA }, keeper.auth).expect(201)).body.home.score).toBe(0);
 
     await post(`${live}/events`, { deviceId: deviceB, events: [play('points', hawks.id, roster[hawks.id][0], { points: 2 })] }, keeper.auth).expect(409);
@@ -153,10 +162,12 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const fouler = roster[hawks.id][1];
     const fourFouls = Array.from({ length: 4 }, () => play('foul', hawks.id, fouler));
     await post(`${splitLive}/events`, { deviceId: deviceA, events: fourFouls }).expect(201);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('foul', hawks.id, fouler), play('rebound', hawks.id, fouler)] }).expect(400);
+    // The fifth foul is saved; the rebound after it is rejected because the player fouled out.
     const fifth = play('foul', hawks.id, fouler);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [fifth] }).expect(201);
-    await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, fouler, { points: 2 })] }).expect(400);
+    const late = play('rebound', hawks.id, fouler);
+    expect((await post(`${splitLive}/events`, { deviceId: deviceA, events: [fifth, late] }).expect(201)).body.rejected)
+      .toEqual([{ id: late.id, error: 'This player has fouled out, so no more plays can be recorded for them' }]);
+    expect((await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('points', hawks.id, fouler, { points: 2 })] }).expect(201)).body.rejected).toHaveLength(1);
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('timeout', hawks.id, undefined)] }).expect(201);
     await post(`${splitLive}/events/${fifth.id}/void`, { deviceId: deviceA }).expect(201);
     await post(`${splitLive}/events`, { deviceId: deviceA, events: [play('rebound', hawks.id, fouler)] }).expect(201);
@@ -168,6 +179,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const timedGame = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
     const url = `/games/${timedGame.id}/live`;
     const start = {deviceId:deviceA,...format,timingMode:'both'};
+    await post(url+'/start',{...start,timingMode:'game'}).expect(400);
     await post(url+'/start',{...start,shortSeconds:25}).expect(400);
     await post(url+'/start',start).expect(201);
     await post(url+'/clock/claim',{deviceId:deviceB,epoch:1},outsider.auth).expect(404);
@@ -195,7 +207,9 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await pair().expect(404);
     const read=()=>request(server).get(api+'/scoreboard').set('Authorization','Bearer '+session);
     const board=(await read().expect(200)).body;
-    expect(board.home).not.toHaveProperty('players');
+    // Venue boards list players by jersey number with points and fouls only, never names.
+    expect(board.home.players.length).toBeGreaterThan(0);
+    expect(board.home.players.map((player: object) => Object.keys(player).sort())).toEqual(board.home.players.map(() => ['fouls', 'jersey', 'points']));
     expect(board).not.toHaveProperty('scorer');
     expect(board.timing.operator).toBeNull();
     await request(server).delete('/league'+url+'/displays/'+display.id).set('Authorization',owner.auth).expect(200);
@@ -206,15 +220,131 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     expect(solo.timing.operator.deviceId).toBe(solo.scorer.deviceId);
     await post(url+'/clock/heartbeat',{deviceId:deviceB,epoch:3}).expect(409);
     await post(url+'/clock/heartbeat',{deviceId:deviceA,epoch:4}).expect(201);
+    const inbound = { ...clock, deviceId: deviceA, epoch: 4, commandId: randomUUID(), revision: 5, at: Date.now(), action: 'resetAndHold' };
+    await post(url+'/clock/commands',{...inbound,action:'hideShot'}).expect(400);
+    await post(url+'/clock/commands',inbound).expect(201);
+    const replay = (await post(url+'/clock/commands',inbound).expect(201)).body;
+    expect(replay.timing.revision).toBe(6);
+    expect(replay.timing.shot).toMatchObject({ ms: 24000, since: null, armed: false });
     await db.updateTable('league.game_live_states').set({clock_seen_at:new Date(Date.now()-30000)}).where('game_id','=',timedGame.id).execute();
     expect((await liveSnapshot(db,timedGame.id,false)).timing?.operatorOffline).toBe(true);
-    await post(url+'/period',{deviceId:deviceA,revision:5,early:true}).expect(409);
+    await post(url+'/period',{deviceId:deviceA,revision:6,early:true}).expect(409);
     await post(url+'/clock/release',{deviceId:deviceA,epoch:4}).expect(201);
-    await post(url+'/period',{deviceId:deviceA,revision:6,early:true}).expect(201);
+    const timedOvertime=(await post(url+'/period',{deviceId:deviceA,revision:7,early:true}).expect(201)).body;
+    expect(timedOvertime.timing.shot.armed).toBe(true);
     await post(url+'/events',{deviceId:deviceA,events:[play('points',hawks.id,roster[hawks.id][0],{points:2,period:3,clockMs:1200})]}).expect(201);
-    const final=(await post(url+'/finish',{deviceId:deviceA,revision:7,early:true}).expect(201)).body;
+    const final=(await post(url+'/finish',{deviceId:deviceA,revision:8,early:true}).expect(201)).body;
     expect(final.status).toBe('completed');
     expect(final.timing.operator).toBeNull();
     expect(final.timing.game.since).toBeNull();
+
+    // The same two officials now split duties in another game.
+    const officials = '/leagues/'+league.id+'/scorekeepers';
+    const invitePath = '/leagues/'+league.id+'/invitations';
+    const members = async () => (await get(officials).expect(200)).body.members as {id:string;role:string;email:string}[];
+    const change = (id:string,role:string,auth=owner.auth) => request(server).patch('/league/league-members/'+id).set('Authorization',auth).send({role});
+    const original = (await members()).find(m=>m.email===keeperEmail)!;
+    expect(original.role).toBe('scorekeeper');
+    await change(original.id,'owner').expect(400);
+    await change(original.id,'scorekeeper',keeper.auth).expect(404);
+    await change(original.id,'statistician').expect(200);
+    await post(invitePath,{email:outsider.email,role:'owner'}).expect(400);
+    await post(invitePath,{email:outsider.email,role:'statistician'}).expect(201);
+    const oldToken = invitations.at(-1)!.token;
+    await post(invitePath,{email:outsider.email,role:'timekeeper'}).expect(201);
+    await post('/invitations/accept',{token:oldToken},outsider.auth).expect(404);
+    const accepted = (await post('/invitations/accept',{token:invitations.at(-1)!.token},outsider.auth).expect(201)).body;
+    expect(accepted.role).toBe('timekeeper');
+    const timerMember = (await members()).find(m=>m.email===outsider.email)!;
+    const splitGame=await db.insertInto('league.games').values({season_id:season.id,division_id:open.id,home_season_team_id:hawks.id,
+      away_season_team_id:owls.id,stage:'preliminary',status:'scheduled',scheduled_at:new Date()}).returning('id').executeTakeFirstOrThrow();
+    const table='/games/'+splitGame.id+'/live';
+    const postStats=(path:string,body:object)=>post(table+path,body,keeper.auth);
+    const time=(path:string,body:object)=>post(table+path,body,outsider.auth);
+    await time('/start',start).expect(403);
+    await postStats('/start',{...start,controlClock:true}).expect(403);
+    const opened=(await postStats('/start',start).expect(201)).body;
+    expect(opened.permissions).toMatchObject({score:true,clock:false,displays:false});
+    await postStats('/clock/claim',{deviceId:deviceA,epoch:1}).expect(403);
+    await postStats('/displays',{}).expect(403);
+    await get(table+'/displays',keeper.auth).expect(403);
+    await time('/claim',{deviceId:deviceB}).expect(403);
+    await time('/period',{deviceId:deviceB}).expect(403);
+    await time('/finish',{deviceId:deviceB}).expect(403);
+    await get(table+'/events',outsider.auth).expect(403);
+    const games = (await get('/scorekeeping/games', outsider.auth).expect(200)).body.games;
+    const row = games.find((game: { id: string }) => game.id === splitGame.id);
+    expect(row).toMatchObject({role:'timekeeper', permissions:{score:false,clock:true,displays:true}});
+    expect(row).not.toHaveProperty('best_player');
+    const clockView=(await time('/clock/claim',{deviceId:deviceB,epoch:1}).expect(201)).body;
+    expect(clockView.permissions).toMatchObject({score:false,clock:true,displays:true});
+    expect(clockView.home).not.toHaveProperty('players');
+    expect(clockView).not.toHaveProperty('plays');
+    expect(clockView).not.toHaveProperty('scorer');
+    const pairId=(await time('/displays',{}).expect(201)).body.id;
+    await request(server).delete('/league'+table+'/displays/'+pairId).set('Authorization',keeper.auth).expect(403);
+    await postStats('/events',{deviceId:deviceA,events:[play('points',hawks.id,roster[hawks.id][0],{points:2})]}).expect(201);
+    const restricted=(await get(table,outsider.auth).expect(200)).body;
+    expect(restricted.home.score).toBe(2);
+    expect(restricted.home).not.toHaveProperty('players');
+    const running=(await time('/clock/commands',{...clock,commandId:randomUUID(),at:Date.now()}).expect(201)).body;
+    await change(timerMember.id,'statistician').expect(200);
+    await time('/clock/heartbeat',{deviceId:deviceB,epoch:2}).expect(403);
+    const released=(await get(table).expect(200)).body;
+    expect(released.timing.operator).toBeNull();
+    expect(released.timing.game).toEqual(running.timing.game);
+    expect(released.timing.shot).toEqual(running.timing.shot);
+    expect(released.scorer.deviceId).toBe(deviceA);
+    await change(original.id,'timekeeper').expect(200);
+    expect((await get(table).expect(200)).body.scorer).toBeNull();
+    await postStats('/clock/claim',{deviceId:deviceA,epoch:released.timing.epoch}).expect(201);
+    await request(server).delete('/league/league-members/'+original.id).set('Authorization',owner.auth).expect(200);
+    await get(table,keeper.auth).expect(404);
+    expect((await get(table).expect(200)).body.timing.operator).toBeNull();
+  });
+  it('cancels a game started by mistake, and leaves discarding recorded plays to the owner', async () => {
+    const owner = await account();
+    const post = (url: string, body: object, auth = owner.auth) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', auth).send(body);
+    const get = (url: string, auth = owner.auth) => request(app.getHttpServer()).get(`/league${url}`).set('Authorization', auth);
+    const db = app.get(DatabaseService).db;
+    const org = (await post('/organizations', { name: 'Cancel org' }).expect(201)).body;
+    const league = (await post(`/organizations/${org.id}/leagues`, { name: 'Cancel league' }).expect(201)).body;
+    const season = (await post(`/leagues/${league.id}/seasons`, { name: 'Cancel season', startDate: '2026-01-01' }).expect(201)).body;
+    const open = (await get(`/seasons/${season.id}/divisions`).expect(200)).body[0];
+    for (const name of ['Hawks', 'Owls']) await post(`/leagues/${league.id}/teams`, { name, seasonId: season.id, divisionId: open.id }).expect(201);
+    const [hawks, owls] = (await get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body as { id: string }[];
+    const player = (await post(`/organizations/${org.id}/players`, { firstName: 'Player', lastName: 'One', dateOfBirth: '2000-01-01' }).expect(201)).body;
+    const rosterId = (await post(`/season-teams/${hawks.id}/roster`, { playerId: player.id, jerseyNumber: 7 }).expect(201)).body.id;
+    await post(`/seasons/${season.id}/status`, { status: 'active' }).expect(201);
+    const game = await db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: hawks.id, away_season_team_id: owls.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
+    const keeperEmail = `keeper-${randomUUID()}@example.test`;
+    await post(`/leagues/${league.id}/invitations`, { email: keeperEmail }).expect(201);
+    const keeper = await account(keeperEmail);
+    await post('/invitations/accept', { token: invitations.find((item) => item.email === keeperEmail)!.token }, keeper.auth).expect(201);
+    const live = `/games/${game.id}/live`;
+    const format = { periodCount: 4, periodMinutes: 10, overtimeMinutes: 5, bonusFouls: 5, timingMode: 'both', controlClock: true };
+    const device = randomUUID();
+    const status = async () => (await db.selectFrom('league.games').select('status').where('id', '=', game.id).executeTakeFirstOrThrow()).status;
+
+    // With nothing recorded, the scorer undoes the start from the scoring device, clocks and all.
+    await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 0 }, keeper.auth).expect(409);
+    expect((await post(`${live}/cancel`, { deviceId: device, plays: 0 }, keeper.auth).expect(201)).body).toMatchObject({ status: 'scheduled', live: false, timing: null });
+    expect(await status()).toBe('scheduled');
+    expect(await db.selectFrom('league.game_live_states').select('game_id').where('game_id', '=', game.id).executeTakeFirst()).toBeUndefined();
+    expect(await db.selectFrom('league.game_shot_clocks').select('game_id').where('game_id', '=', game.id).executeTakeFirst()).toBeUndefined();
+    await post(`${live}/cancel`, { deviceId: device, plays: 0 }, keeper.auth).expect(400);
+
+    // Once plays exist, only the owner can discard them, and only the number they were shown.
+    await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201);
+    const basket = { id: randomUUID(), kind: 'points', points: 2, seasonTeamId: hawks.id, rosterId, period: 1, clockMs: 500000, recordedAt: new Date().toISOString() };
+    expect((await post(`${live}/events`, { deviceId: device, events: [basket] }, keeper.auth).expect(201)).body).toMatchObject({ recordedPlays: 1 });
+    await post(`${live}/cancel`, { deviceId: device, plays: 1 }, keeper.auth).expect(403);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 0 }).expect(409);
+    await post(`${live}/cancel`, { deviceId: randomUUID(), plays: 1 }).expect(201);
+    expect(await status()).toBe('scheduled');
+    expect(await db.selectFrom('league.game_events').select('id').where('game_id', '=', game.id).execute()).toHaveLength(0);
+    expect(await db.selectFrom('league.game_participation').select('roster_id').where('game_id', '=', game.id).execute()).toHaveLength(0);
+    expect((await post(`${live}/start`, { deviceId: device, ...format }, keeper.auth).expect(201)).body).toMatchObject({ status: 'live', recordedPlays: 0, home: { score: 0 } });
   });
 });

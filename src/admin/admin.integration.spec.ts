@@ -173,8 +173,8 @@ const isolated =
       .send({ published: true })
       .expect(200);
     const publicPath = '/public/leagues/' + published.body.slug;
-    await post('/league/leagues/' + league + '/invitations', { email: keeper }, auth).expect(201);
-    await register(keeper).expect(201);
+    await post('/league/leagues/' + league + '/invitations', { email: keeper, role: 'timekeeper' }, auth).expect(201);
+    expect((await register(keeper).expect(201)).body).toMatchObject({ type: 'scorekeeper', role: 'timekeeper', leagueId: league });
     const score = await signIn(keeper);
     await post(manage + '/archive').expect(201);
     await get('/league/leagues/' + league + '/scorekeepers', auth).expect(404);

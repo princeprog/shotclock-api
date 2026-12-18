@@ -4,20 +4,23 @@ import { PublicRevalidationInterceptor } from '../public/public-revalidation.int
 import { AuthService } from '../auth/auth.service';
 import { ArchivedFilterDto, ConfirmDeleteDto, CreateTeamDto, MoveTeamRegistrationDto, DivisionDto, DivisionFilterDto, PlayerDto, UpdateDivisionDto, UpdatePlayerDto, GameDto, GameFilterDto, JerseyDto, LeagueDto, NameDto, OrganizationSeasonFilterDto, OrganizationTeamFilterDto, OrganizationVenueFilterDto, PublicationDto, RosterDto, RosterFilterDto, ScoreDto, SeasonDto, SeasonFilterDto, StatusDto, TeamDto, TeamRegistrationDto, VenueDto } from './league.dto';
 import { LeagueService } from './league.service';
+import { OrganizationSetupService } from './organization-setup.service';
 import { ScheduleService } from './schedule.service';
 import { ForfeitDto } from './forfeit.dto';
-import { PlayoffOptionsDto, PlayoffSaveDto, ScheduleAvailabilityRequestDto, SchedulePreviewDto, ScheduleSaveDto, SeasonSchedulePreviewDto, SeasonScheduleSaveDto, SeasonScheduleSuggestDto } from './league.dto';
+import { PlayoffOptionsDto, PlayoffSaveDto, ScheduleAvailabilityRequestDto, SchedulePreviewDto, ScheduleSaveDto, SeasonSchedulePreviewDto, SeasonScheduleSaveDto, SeasonScheduleSuggestDto, SetupActionDto } from './league.dto';
 
 @Controller('league')
 @UseGuards(LeagueRateLimitGuard)
 @UseInterceptors(PublicRevalidationInterceptor)
 export class LeagueController {
-  constructor(private readonly auth: AuthService, private readonly league: LeagueService, private readonly schedule: ScheduleService) {}
+  constructor(private readonly auth: AuthService, private readonly league: LeagueService, private readonly schedule: ScheduleService, private readonly setup: OrganizationSetupService) {}
   private async user(header?: string) { return (await this.auth.me(header)).user.id; }
   @Get('organizations') async organizations(@Headers('authorization') h: string | undefined, @Query() filters: ArchivedFilterDto) { return this.league.organizations(await this.user(h), filters.archived === 'true'); }
   @Post('organizations') async createOrganization(@Headers('authorization') h: string, @Body() dto: NameDto) { return this.league.createOrganization(await this.user(h), dto); }
   @Get('organizations/:id') async organization(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.league.getOrganization(await this.user(h), id); }
   @Patch('organizations/:id') async editOrganization(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: NameDto) { return this.league.editOrganization(await this.user(h), id, dto); }
+  @Get('organizations/:id/setup') async organizationSetup(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.setup.setup(await this.user(h), id); }
+  @Patch('organizations/:id/setup') async updateOrganizationSetup(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SetupActionDto) { return this.setup.update(await this.user(h), id, dto.action); }
   @Get('organizations/:id/leagues') async leagues(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Query() filters: ArchivedFilterDto) { return this.league.leagues(await this.user(h), id, filters.archived === 'true'); }
   @Post('organizations/:id/archive') async archiveOrganization(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.league.archiveOrganization(await this.user(h), id, true); }
   @Post('organizations/:id/restore') async restoreOrganization(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.league.archiveOrganization(await this.user(h), id, false); }

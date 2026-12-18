@@ -10,6 +10,8 @@ import { liveSnapshot } from '../league/live-snapshot';
 type Snapshot = Awaited<ReturnType<typeof liveSnapshot>>;
 const TOTAL_STREAMS = 2000;
 const HEARTBEAT_MS = 5_000;
+// How often viewers' games are checked for a silent clock operator or a missed notification.
+const PRESENCE_MS = 2_000;
 const CLOSE_AFTER_FINAL_MS = 60_000;
 const COALESCE_MS = 75;
 
@@ -31,7 +33,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
   private readonly lastState = new Map<string,string>();
   onModuleInit() {
     void this.listen();
-    this.health=setInterval(()=>void this.checkGames(), HEARTBEAT_MS);
+    this.health=setInterval(()=>void this.checkGames(), PRESENCE_MS);
   }
   // One query for all active games detects a missing operator or a missed PG notification.
   private async checkGames(){
@@ -39,7 +41,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
     if(!games.length || this.stopped)return;
     try{
       const rows=await this.database.db.selectFrom('league.game_live_states')
-        .select(['game_id','version','timing_mode','clock_device_id','clock_seen_at']).where('game_id','in',games).execute();
+        .select(['game_id','version','timing_mode','clock_device_id','clock_seen_at','clock_running_since','timeout_since']).where('game_id','in',games).execute();
       for(const s of rows){
         if(!this.games.has(s.game_id))continue;
         const signature=s.version+':'+operatorOffline(s);

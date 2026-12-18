@@ -53,14 +53,14 @@ databaseTests('scorekeeper invitations against isolated PostgreSQL', () => {
     const token = latest(keeperEmail);
     expect(token).not.toBe(firstToken);
     await request(app.getHttpServer()).post('/invitations/lookup').send({ token: firstToken }).expect(404);
-    expect((await request(app.getHttpServer()).post('/invitations/lookup').send({ token }).expect(201)).body).toEqual({ type: 'scorekeeper', accountExists: false, leagueName: 'Scored league', organizationName: 'Scorekeeping org', email: keeperEmail, status: 'pending' });
+    expect((await request(app.getHttpServer()).post('/invitations/lookup').send({ token }).expect(201)).body).toEqual({ type: 'scorekeeper', role: 'scorekeeper', accountExists: false, leagueName: 'Scored league', organizationName: 'Scorekeeping org', email: keeperEmail, status: 'pending' });
     expect((await get(`/league/leagues/${league.id}/scorekeepers`).expect(200)).body.invitations).toEqual([expect.objectContaining({ id: invitation.id, email: keeperEmail })]);
 
     const stranger = await account();
     await post('/league/invitations/accept', { token }, stranger.auth).expect(409);
     const keeper = await account(keeperEmail);
     await get(`/league/leagues/${league.id}/scorekeepers`, keeper.auth).expect(404);
-    expect((await post('/league/invitations/accept', { token }, keeper.auth).expect(201)).body).toEqual({ leagueId: league.id, leagueName: 'Scored league' });
+    expect((await post('/league/invitations/accept', { token }, keeper.auth).expect(201)).body).toEqual({ role: 'scorekeeper', leagueId: league.id, leagueName: 'Scored league' });
     await post('/league/invitations/accept', { token }, keeper.auth).expect(409);
     expect((await request(app.getHttpServer()).post('/invitations/lookup').send({ token }).expect(201)).body.status).toBe('accepted');
     await post(`/league/leagues/${league.id}/invitations`, { email: keeperEmail }).expect(409);

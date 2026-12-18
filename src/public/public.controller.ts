@@ -1,5 +1,5 @@
 import { Body, Header, Post } from '@nestjs/common';
-import { PairDto, VenueService, scoreboard } from './venue.service';
+import { PairDto, VenueService, venueBoard } from './venue.service';
 import { Controller, Get, type MessageEvent, NotFoundException, Param, ParseUUIDPipe, Query, Req, Sse, UseGuards, type PipeTransform } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
@@ -55,7 +55,7 @@ export class PublicController {
     const site=this.limits.isSite(req.get('x-shotclock-site-key'));
     const check=async()=>this.checkBoard(id,req);
     return from(check()).pipe(switchMap(()=>this.liveStream.stream(id,site?'site':'ip:'+clientIp(req,this.gateway),
-      site?STREAMS_FOR_SITE:STREAMS_PER_CLIENT,check,scoreboard)));
+      site?STREAMS_FOR_SITE:STREAMS_PER_CLIENT,check,venueBoard)));
   }
   // Server-Sent Events: the game's state now and after every change while it is live.
   @Sse('games/:id/live') live(@Param('id', notFoundUuid) id: string, @Req() req: Request): Observable<MessageEvent> {
