@@ -1,5 +1,7 @@
 import { RosterImportController } from './roster-import.controller';
+import { ReportsController } from './reports.controller';
 import { RosterImportService } from './roster-import.service';
+import { ReportsService } from './reports.service';
 import { StaffController } from './staff.controller';
 import { StaffService } from './staff.service';
 import { Module } from '@nestjs/common';
@@ -15,5 +17,5 @@ import { ScheduleService } from './schedule.service';
 import { LeagueRateLimitGuard } from './league-rate-limit.guard';
 import { PublicModule } from '../public/public.module';
 
-@Module({ imports: [AuthModule, PublicModule], controllers: [StaffController, RosterImportController, LeagueController, ScorekeepersController, LiveController], providers: [StaffService, RosterImportService, LeagueService, OrganizationSetupService, ScheduleService, ScorekeepersService, LiveService, LeagueRateLimitGuard], exports: [StaffService, LiveService, ScorekeepersService] })
+@Module({ imports: [AuthModule, PublicModule], controllers: [StaffController, RosterImportController, ReportsController, LeagueController, ScorekeepersController, LiveController], providers: [StaffService, RosterImportService, ReportsService, LeagueService, OrganizationSetupService, ScheduleService, ScorekeepersService, LiveService, LeagueRateLimitGuard], exports: [StaffService, LiveService, ScorekeepersService] })
 export class LeagueModule {}
