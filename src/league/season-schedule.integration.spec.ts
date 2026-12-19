@@ -29,11 +29,12 @@ databaseTests('season-wide scheduling against disposable PostgreSQL', () => {
     const email = `${randomUUID()}@example.test`; const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((item) => item.email === email)!.token }).expect(200);
-    return `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+    const { body } = await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200);
+    return { authorization: `Bearer ${body.accessToken}`, id: body.user.id as string };
   }
 
   async function fixture() {
-    const owner = await login();
+    const { authorization: owner, id: ownerId } = await login();
     const post = (url: string, body: object = {}, auth = owner) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', auth).send(body);
     const get = (url: string, auth = owner) => request(app.getHttpServer()).get(`/league${url}`).set('Authorization', auth);
     const patch = (url: string, body: object) => request(app.getHttpServer()).patch(`/league${url}`).set('Authorization', owner).send(body);
@@ -52,12 +53,37 @@ databaseTests('season-wide scheduling against disposable PostgreSQL', () => {
     await post(`/seasons/${season.id}/games`, { homeTeamId: oldTeams[0].id, awayTeamId: oldTeams[1].id, venueId: venue.id, scheduledAt: '2026-11-10T08:00:00Z', durationMinutes: 60 }).expect(201);
     const availability = { startDate: '2026-11-10', endDate: '2026-11-12', windows: [{ weekdays: [0, 1, 2, 3, 4, 5, 6], startTime: '08:00', endTime: '20:00' }], timeZone: 'UTC', venueIds: [venue.id], durationMinutes: 60, restMinutes: 0 };
     const input = { format: 'single', availability };
-    return { post, get, patch, org, league, season, open, small, empty, occupied, venue, input };
+    return { post, get, patch, owner, ownerId, org, league, season, open, small, empty, occupied, venue, input };
   }
+
+  it('lets organization admins schedule but reserves audited game deletion for the owner', async () => {
+    const f = await fixture();
+    const staff = await login();
+    const db = app.get(DatabaseService).db;
+    const membership = await db.insertInto('league.organization_members').values({ organization_id: f.org.id, user_id: staff.id })
+      .returning('id').executeTakeFirstOrThrow();
+    const season = `/seasons/${f.season.id}/schedule`;
+    const division = `/divisions/${f.open.id}/schedule`;
+    await f.get(`${season}/status`, staff.authorization).expect(200);
+    await f.get(`${division}/status`, staff.authorization).expect(200);
+    const { games } = (await f.post(`${division}/preview`, f.input, staff.authorization).expect(201)).body;
+    await f.post(division, { ...f.input, games }, staff.authorization).expect(201);
+    const game = await db.selectFrom('league.games').select('id').where('division_id', '=', f.open.id).executeTakeFirstOrThrow();
+    const remove = (auth: string) => request(app.getHttpServer()).delete(`/league/games/${game.id}`).set('Authorization', auth);
+    const deletions = () => db.selectFrom('league.organization_activity_logs').select(['actor_id', 'organization_id'])
+      .where('record_id', '=', game.id).where('action', '=', 'game.deleted').execute();
+    await remove(staff.authorization).expect(403);
+    expect(await deletions()).toEqual([]);
+    await remove(f.owner).expect(200);
+    expect(await deletions()).toEqual([{ actor_id: f.ownerId, organization_id: f.org.id }]);
+    await db.deleteFrom('league.organization_members').where('id', '=', membership.id).execute();
+    await f.get(`${season}/status`, staff.authorization).expect(404);
+    await f.get(`${division}/status`, staff.authorization).expect(404);
+  });
 
   it('previews shared rounds, skips existing and empty divisions, and saves atomically', async () => {
     const f = await fixture();
-    const other = await login();
+    const { authorization: other } = await login();
     const base = `/seasons/${f.season.id}/schedule`;
     await f.get(`${base}/status`, other).expect(404);
     await f.post(`${base}/preview`, f.input, other).expect(404);

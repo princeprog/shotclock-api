@@ -4,6 +4,7 @@ import { DatabaseService } from '../database/database.service';
 import { ensureNotArchived } from '../common/request-scope';
 import type { DB } from '../database/db';
 import { requireActiveOrganization } from './league.service';
+import { canManage, logGameActivity, requireLeagueOwner } from './organization-access';
 import { PlayoffOptionsDto, PlayoffSaveDto, ScheduleAvailabilityRequestDto, SchedulePreviewDto, ScheduleSaveDto, SeasonSchedulePreviewDto, SeasonScheduleSaveDto, SeasonScheduleSuggestDto } from './league.dto';
 import { estimateCourtCapacity, planSchedule, teamGameCapacity, roundRobin, scheduleIssues, scheduleMatches, SchedulePlacementError, suggestSlots, validateSchedule, type ExistingGame, type ScheduleAvailability, type ScheduleGame, type ScheduleIssue, type ScheduleMatch } from './schedule-algorithm';
 import { calculateStandings } from './standings';
@@ -35,7 +36,7 @@ export class ScheduleService {
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .select(['d.id as divisionId', 's.id as seasonId', 's.league_id as leagueId', 'l.time_zone as leagueTimeZone', 's.status',
         sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
-      .where('d.id', '=', divisionId).where('o.owner_user_id', '=', user);
+      .where('d.id', '=', divisionId).where(canManage(user));
     if (lock) query = query.forUpdate('s').forShare('o');
     const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organization_archived_at', 'o.suspended_at']).executeTakeFirst();
     const { seasonArchivedAt, leagueArchivedAt, organization_archived_at, ...context } = requireActiveOrganization(found);
@@ -201,7 +202,7 @@ export class ScheduleService {
     let query = db.selectFrom('league.seasons as s').innerJoin('league.leagues as l', 'l.id', 's.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .select(['s.id as seasonId', 's.league_id as leagueId', 'l.time_zone as leagueTimeZone', 's.status', sql<string | null>`s.start_date::text`.as('startDate'), sql<string | null>`s.end_date::text`.as('endDate')])
-      .where('s.id', '=', seasonId).where('o.owner_user_id', '=', user);
+      .where('s.id', '=', seasonId).where(canManage(user));
     if (lock) query = query.forUpdate('s').forShare('o');
     const found = await query.select(['s.archived_at as seasonArchivedAt', 'l.archived_at as leagueArchivedAt', 'o.archived_at as organization_archived_at', 'o.suspended_at']).executeTakeFirst();
     const { seasonArchivedAt, leagueArchivedAt, organization_archived_at, ...season } = requireActiveOrganization(found);
@@ -720,6 +721,7 @@ export class ScheduleService {
       const first = await tx.selectFrom('league.games').select(['division_id']).where('id', '=', gameId).executeTakeFirst();
       if (!first) throw new NotFoundException();
       const context = await this.context(user, first.division_id, tx, true);
+      await requireLeagueOwner(tx, context.leagueId, user);
       await this.leagueLock(tx, context.leagueId);
       this.editable(context);
       const game = await tx.selectFrom('league.games').selectAll().where('id', '=', gameId).executeTakeFirst();
@@ -732,6 +734,7 @@ export class ScheduleService {
         const later = await tx.selectFrom('league.games').select('id').where('division_id', '=', context.divisionId).where('stage', 'in', laterStages[game.stage]).executeTakeFirst();
         if (later) throw new BadRequestException('Remove dependent playoff games first');
       }
+      await logGameActivity(tx, gameId, user, 'game.deleted');
       await tx.deleteFrom('league.games').where('id', '=', gameId).execute();
       if (game.schedule_id) {
         const remaining = await tx.selectFrom('league.games').select('id').where('schedule_id', '=', game.schedule_id).executeTakeFirst();

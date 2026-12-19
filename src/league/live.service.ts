@@ -1,4 +1,5 @@
 import { permissionsFor, requireDuty, roleForGame, type Duty } from './official-access';
+import { logGameActivity } from './organization-access';
 import { scoreboard } from '../public/venue.service';
 import { applyCommand, checkPeriod, control } from './clock-state';
 import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
@@ -268,6 +269,7 @@ export class LiveService {
     await tx.updateTable('league.game_events').set({ kind: after.kind, points: after.points, season_team_id: after.seasonTeamId, roster_id: after.rosterId,
       period: after.period, clock_ms: after.clockMs, revision: original.revision + 1 }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
+    await logGameActivity(tx, gameId, user, 'play.corrected');
   }); return this.get(user, gameId); }
 
   async history(user: string, gameId: string) {
@@ -324,10 +326,10 @@ export class LiveService {
       clock_revision:state.clock_revision+1,clock_remaining_ms:stopped?.game??state.clock_remaining_ms,clock_running_since: null, clock_epoch: sql`clock_epoch + 1` });
   }); return this.get(user, gameId); }
 
-  // Only the owner reopens a finished live game, and only while nothing after it depends on its result.
+  // Management can reopen a finished live game only while nothing after it depends on its result.
   async reopen(user: string, gameId: string) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    if (game.owner_user_id !== user) throw new NotFoundException();
+    if (game.role !== 'owner' && game.role !== 'admin') throw new NotFoundException();
     const state = await tx.selectFrom('league.game_live_states').select('finished_at').where('game_id', '=', gameId).executeTakeFirst();
     if (game.status !== 'completed' || !state?.finished_at) throw new BadRequestException('Only finished live games can be reopened');
     if (game.stage === 'preliminary') {
@@ -343,5 +345,6 @@ export class LiveService {
     await tx.updateTable('league.venue_displays').set({revoked_at:new Date()}).where('game_id','=',gameId).where('revoked_at','is',null).execute();
     await this.bump(tx, gameId, { finished_at: null,clock_revision:sql`clock_revision+1`, clock_running_since: null, scorer_device_id: null, scorer_user_id: null, scorer_seen_at: null, table_mode: 'solo',
       clock_device_id: null, clock_user_id: null, clock_seen_at: null, clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
+    await logGameActivity(tx, gameId, user, 'game.reopened');
   }); return this.get(user, gameId); }
 }

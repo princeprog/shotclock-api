@@ -109,6 +109,9 @@ databaseTests('participation and audited corrections', () => {
     await post(`${path}/events/${play.id}/correct`, correction).expect(201);
     await post(`${path}/events/${play.id}/correct`, { ...correction, commandId: randomUUID() }).expect(409);
     await post(`${path}/events/${play.id}/correct`, { ...correction, reason: 'Different payload' }).expect(409);
+    const activity = await app.get(DatabaseService).db.selectFrom('league.organization_activity_logs')
+      .select('action').where('record_id', '=', gameId).where('action', '=', 'play.corrected').execute();
+    expect(activity).toHaveLength(1);
     const history = (await get(`${path}/events`).expect(200)).body;
     const corrected = history.find((e: { id: string }) => e.id === play.id);
     expect(corrected.revision).toBe(1); expect(corrected.corrections).toHaveLength(1);
@@ -149,6 +152,10 @@ databaseTests('participation and audited corrections', () => {
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][2], status: 'played' }).expect(201);
     await post(`${path}/finish`, { deviceId: device }).expect(201);
     await post(`${path}/reopen`, {}).expect(201);
+    await post(`${path}/reopen`, {}).expect(400);
+    const activity = await app.get(DatabaseService).db.selectFrom('league.organization_activity_logs')
+      .select('action').where('record_id', '=', gameId).where('action', '=', 'game.reopened').execute();
+    expect(activity).toHaveLength(1);
     const reopened = (await get(path).expect(200)).body;
     expect(reopened.home.players[2]).toMatchObject({ participation: 'played', points: 0 });
     await post(`${path}/claim`, { deviceId: device }).expect(201);
