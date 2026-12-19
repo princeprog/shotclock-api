@@ -1,9 +1,11 @@
+import { canManage, capabilities, logActivity, logLeagueActivity, requireLeagueOwner } from './organization-access';
 import { audit } from '../admin/audit';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { DatabaseService } from '../database/database.service';
 import type { DB } from '../database/db';
 import { calculateStandings } from './standings';
+import { calendarDate, eligible } from './roster-eligibility';
 import { bracketOrder, labelPending } from './bracket';
 import { slugify, uniqueSlug } from './slug';
 import { ForfeitDto } from './forfeit.dto';
@@ -69,18 +71,19 @@ export class LeagueService {
   // transfers cannot race the permission check. Child writes can share the lock.
   private async org(user: string, id: string, db: Database = this.db, update = false) {
     let query = db.selectFrom('league.organizations').select(organizationColumns).select('suspended_at')
-      .where('id', '=', id).where('owner_user_id', '=', user);
+      .where('id', '=', id).where(canManage(user, 'league.organizations.id', db.isTransaction));
     if (db.isTransaction) query = update ? query.forUpdate() : query.forShare();
     const found = await query.executeTakeFirst();
     ensureOrganizationVisible(found?.archived_at);
     const row = requireActiveOrganization(found);
     ensureNotArchived(row.archived_at);
+    if (update && row.owner_user_id !== user) throw new ForbiddenException('Only the owner can change this organization.');
     return row;
   }
   private async league(user: string, id: string, db: Database = this.db) {
     const found = await db.selectFrom('league.leagues as l').innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .selectAll('l').select(['o.archived_at as organization_archived_at', 'o.suspended_at'])
-      .where('l.id', '=', id).where('o.owner_user_id', '=', user)
+      .where('l.id', '=', id).where(canManage(user, 'o.id', db.isTransaction))
       .$if(db.isTransaction, (q) => q.forShare('o')).executeTakeFirst();
     const { organization_archived_at, ...row } = requireActiveOrganization(found);
     ensureNotArchived(row.archived_at, organization_archived_at); return row;
@@ -89,7 +92,7 @@ export class LeagueService {
     let q = db.selectFrom('league.seasons as s').innerJoin('league.leagues as l', 'l.id', 's.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id').selectAll('s')
       .select(['l.archived_at as league_archived_at', 'o.archived_at as organization_archived_at', 'o.suspended_at'])
-      .where('s.id', '=', id).where('o.owner_user_id', '=', user);
+      .where('s.id', '=', id).where(canManage(user, 'o.id', db.isTransaction));
     if (lock) q = q.forUpdate('s');
     if (db.isTransaction) q = q.forShare('o');
     const { league_archived_at, organization_archived_at, ...row } = requireActiveOrganization(await q.executeTakeFirst());
@@ -99,33 +102,29 @@ export class LeagueService {
     const found = await db.selectFrom('league.teams as t').innerJoin('league.leagues as l', 'l.id', 't.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id').selectAll('t')
       .select(['l.archived_at as league_archived_at', 'o.archived_at as organization_archived_at', 'o.suspended_at'])
-      .where('t.id', '=', id).where('o.owner_user_id', '=', user)
+      .where('t.id', '=', id).where(canManage(user, 'o.id', db.isTransaction))
       .$if(db.isTransaction, (q) => q.forShare('o')).executeTakeFirst();
     const { league_archived_at, organization_archived_at, ...row } = requireActiveOrganization(found);
     ensureNotArchived(league_archived_at, organization_archived_at); return row;
   }
   private editable(status: string) { if (status === 'completed') throw new BadRequestException('Completed seasons cannot be changed'); }
-  private calendarDate(value: string, now = Date.now()) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) throw new BadRequestException('A valid calendar date is required');
-    const latestCivilDate = new Date(now + 14 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    if (value > latestCivilDate) throw new BadRequestException('Date of birth cannot be in the future');
-    return value;
-  }
+  private readonly calendarDate = calendarDate;
   private ageRange(minAge: number | null, maxAge: number | null) {
     if (minAge !== null && maxAge !== null && minAge >= maxAge) throw new BadRequestException('Minimum age must be less than the upper age limit');
   }
-  private eligible(birth: string | null, start: string | null, minAge: number | null, maxAge: number | null) {
-    if (!birth) throw new BadRequestException('Player date of birth is required');
-    this.calendarDate(birth);
-    if (start && birth > start) throw new BadRequestException('Player was not born when the season started');
-    if (minAge === null && maxAge === null) return;
-    if (!start) throw new BadRequestException('A valid season start date is required');
-    const years = Number(start.slice(0, 4)) - Number(birth.slice(0, 4)) - (start.slice(5) < birth.slice(5) ? 1 : 0);
-    if ((minAge !== null && years < minAge) || (maxAge !== null && years >= maxAge)) throw new BadRequestException('Player is not eligible for this division');
-  }
+  private readonly eligible = eligible;
   private async playerLock(id: string, db: Database) { await sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`.execute(db); }
   private async scheduleLock(leagueId: string, db: Database) { await sql`select pg_advisory_xact_lock(hashtextextended('shotclock:schedule:league:' || ${leagueId}, 0))`.execute(db); }
-  private requiresFork(user: string) { return sql<boolean>`exists (select 1 from league.organization_players op_other join league.organizations o_other on o_other.id = op_other.organization_id where op_other.player_id = p.id and o_other.owner_user_id <> ${user})`.as('requires_fork'); }
+  private requiresFork(user: string) {
+    // A shared record may be edited in place only by the owner of all linked organizations.
+    return sql<boolean>`exists (
+      select 1 from league.organization_players as op_other
+      join league.organizations as o_other on o_other.id = op_other.organization_id
+      where op_other.player_id = p.id
+      group by op_other.player_id
+      having count(*) > 1 and bool_or(o_other.owner_user_id <> ${user})
+    )`.as('requires_fork');
+  }
   private async divisionForSeason(season: string, id: string | undefined, db: Database = this.db) {
     let query = db.selectFrom('league.divisions').selectAll().where('season_id', '=', season);
     if (id) query = query.where('id', '=', id);
@@ -171,7 +170,7 @@ export class LeagueService {
     const found = await db.selectFrom('league.venues as v').innerJoin('league.leagues as l', 'l.id', 'v.league_id')
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id').selectAll('v')
       .select(['l.archived_at as league_archived_at', 'o.archived_at as organization_archived_at', 'o.suspended_at'])
-      .where('v.id', '=', id).where('o.owner_user_id', '=', user)
+      .where('v.id', '=', id).where(canManage(user, 'o.id', db.isTransaction))
       .$if(db.isTransaction, (q) => q.forShare('o')).executeTakeFirst();
     const { league_archived_at, organization_archived_at, ...venue } = requireActiveOrganization(found);
     ensureNotArchived(league_archived_at, organization_archived_at);
@@ -253,6 +252,7 @@ export class LeagueService {
         const org = await tx.selectFrom('league.organizations').select('archived_at').where('id', '=', league.organization_id).executeTakeFirstOrThrow();
         if (org.archived_at) throw new ConflictException('Restore the organization first');
       }
+      await logActivity(tx, league.organization_id, user, archived ? 'league.archived' : 'league.restored', id);
       return tx.updateTable('league.leagues').set({ archived_at: archived ? new Date() : null, updated_at: new Date() }).where('id', '=', id).returningAll().executeTakeFirstOrThrow();
     });
     await this.events.record(archived ? 'league_archived' : 'league_restored', { userId: user, metadata: { leagueId: id, name: row.name } });
@@ -260,6 +260,7 @@ export class LeagueService {
   }); }
   async deleteLeague(user: string, id: string, dto: ConfirmDeleteDto) { return allowArchived(() => this.db.transaction().execute(async (tx) => {
     const league = await this.league(user, id, tx);
+    await logActivity(tx, await requireLeagueOwner(tx, id, user), user, 'league.deleted', id);
     this.confirmName(league.name, dto);
     if (!league.archived_at && await this.hasHistory(tx, await this.seasonIdsForLeagues(tx, [id]))) throw new ConflictException('This league has recorded results. Archive it instead.');
     await this.purgeLeagues(tx, [id]);
@@ -273,6 +274,7 @@ export class LeagueService {
         if (parent.organization_archived_at) throw new ConflictException('Restore the organization first');
         if (parent.league_archived_at) throw new ConflictException('Restore the league first');
       }
+      await logLeagueActivity(tx, season.league_id, user, archived ? 'season.archived' : 'season.restored', id);
       return tx.updateTable('league.seasons').set({ archived_at: archived ? new Date() : null, updated_at: new Date() }).where('id', '=', id).returningAll().returning(seasonDates).executeTakeFirstOrThrow();
     });
     await this.events.record(archived ? 'season_archived' : 'season_restored', { userId: user, metadata: { seasonId: id, name: row.name } });
@@ -280,6 +282,7 @@ export class LeagueService {
   }); }
   async deleteSeason(user: string, id: string, dto: ConfirmDeleteDto) { return allowArchived(() => this.db.transaction().execute(async (tx) => {
     const season = await this.season(user, id, tx, true);
+    await logActivity(tx, await requireLeagueOwner(tx, season.league_id, user), user, 'season.deleted', id);
     this.confirmName(season.name, dto);
     if (!season.archived_at && await this.hasHistory(tx, [id])) throw new ConflictException('This season has recorded results. Archive it instead.');
     await this.scheduleLock(season.league_id, tx);
@@ -288,6 +291,7 @@ export class LeagueService {
   })).then(async ({ name, ...result }) => { await this.events.record('season_deleted', { userId: user, metadata: { seasonId: id, name } }); return result; }); }
   async deleteTeam(user: string, id: string) { return this.db.transaction().execute(async (tx) => {
     const team = await this.team(user, id, tx);
+    await logActivity(tx, await requireLeagueOwner(tx, team.league_id, user), user, 'team.deleted', id);
     await this.scheduleLock(team.league_id, tx);
     const registrations = await tx.selectFrom('league.season_teams').select(['id', 'division_id']).where('team_id', '=', id).execute();
     const ids = registrations.map((registration) => registration.id);
@@ -302,7 +306,9 @@ export class LeagueService {
     return { deleted: true, league_id: team.league_id, name: team.name };
   }).then(async ({ name, ...result }) => { await this.events.record('team_deleted', { userId: user, metadata: { teamId: id, name } }); return result; }); }
   async deletePlayer(user: string, organization: string, playerId: string) { return this.db.transaction().execute(async (tx) => {
-    await this.org(user, organization, tx);
+    const org = await this.org(user, organization, tx);
+    if (org.owner_user_id !== user) throw new ForbiddenException('Only the owner can permanently delete players.');
+    await logActivity(tx, organization, user, 'player.deleted', playerId);
     await this.playerLock(playerId, tx);
     const link = await tx.selectFrom('league.organization_players').select('player_id').where('organization_id', '=', organization).where('player_id', '=', playerId).executeTakeFirst();
     if (!link) throw new NotFoundException();
@@ -323,6 +329,7 @@ export class LeagueService {
   }).then(async (result) => { await this.events.record('player_deleted', { userId: user, metadata: { organizationId: organization, playerId } }); return result; }); }
   async deleteVenue(user: string, id: string) { return this.db.transaction().execute(async (tx) => {
     const venue = await this.venue(user, id, tx);
+    await logActivity(tx, await requireLeagueOwner(tx, venue.league_id, user), user, 'venue.deleted', id);
     const game = await tx.selectFrom('league.games').select('id').where('venue_id', '=', id).executeTakeFirst();
     const change = await tx.selectFrom('league.game_schedule_changes').select('id').where((eb) => eb.or([eb('old_venue_id', '=', id), eb('new_venue_id', '=', id)])).executeTakeFirst();
     if (game || change) throw new ConflictException('This venue has games, so it stays for the record.');
@@ -331,19 +338,26 @@ export class LeagueService {
   }).then(async ({ name, ...result }) => { await this.events.record('venue_deleted', { userId: user, metadata: { venueId: id, name } }); return result; }); }
 
 
-  organizations(user: string, archived = false) {
+  async organizations(user: string, archived = false) {
     if (archived && process.env.INVITE_ONLY !== 'false') return Promise.resolve([]);
-    return this.db.selectFrom('league.organizations').select(['id', 'name', 'archived_at', 'suspended_at'])
-      .where('owner_user_id', '=', user).where('archived_at', archived ? 'is not' : 'is', null).orderBy('name').execute();
+    const rows = await this.db.selectFrom('league.organizations as o').select(['id', 'name', 'archived_at', 'suspended_at'])
+      .select(sql<'owner' | 'admin'>`case when o.owner_user_id = ${user} then 'owner' else 'admin' end`.as('role'))
+      .where(canManage(user, 'o.id', false)).where('archived_at', archived ? 'is not' : 'is', null).orderBy('name').execute();
+    return rows.map(row => ({ ...row, capabilities: capabilities(row.role) }));
   }
   async createOrganization(user: string, dto: NameDto) {
     this.requireOrganizationManagement();
     return this.db.insertInto('league.organizations').values({ owner_user_id: user, name: this.name(dto.name) })
       .returning(organizationColumns).executeTakeFirstOrThrow();
   }
-  async getOrganization(user: string, id: string) { return this.org(user, id); }
+  async getOrganization(user: string, id: string) {
+    const org = await this.org(user, id);
+    const role = org.owner_user_id === user ? 'owner' : 'admin';
+    return { ...org, role, capabilities: capabilities(role) };
+  }
   async editOrganization(user: string, id: string, dto: NameDto) { return this.db.transaction().execute(async (tx) => {
     const previous = await this.org(user, id, tx, true);
+    await logActivity(tx, id, user, 'organization.renamed', id);
     const name = this.name(dto.name);
     const owner = await tx.selectFrom('auth.users').select('email').where('id', '=', user).executeTakeFirstOrThrow();
     await audit(tx, 'organization_renamed', { userId: user, email: owner.email }, { id, name }, { previousName: previous.name });
@@ -359,11 +373,14 @@ export class LeagueService {
   }
   async createLeague(user: string, org: string, dto: LeagueDto) { return this.db.transaction().execute(async (tx) => {
     await this.org(user, org, tx);
-    return tx.insertInto('league.leagues').values({ organization_id: org, name: this.name(dto.name), location: dto.location?.trim() || null, time_zone: this.timeZone(dto.timeZone) }).returningAll().executeTakeFirstOrThrow();
+    const row = await tx.insertInto('league.leagues').values({ organization_id: org, name: this.name(dto.name), location: dto.location?.trim() || null, time_zone: this.timeZone(dto.timeZone) }).returningAll().executeTakeFirstOrThrow();
+    await logActivity(tx, org, user, 'league.created', row.id);
+    return row;
   }); }
   async getLeague(user: string, id: string) { return this.league(user, id); }
   async editLeague(user: string, id: string, dto: LeagueDto) { return this.db.transaction().execute(async (tx) => {
     const league = await this.league(user, id, tx);
+    await logActivity(tx, league.organization_id, user, 'league.updated', id);
     return tx.updateTable('league.leagues').set({ name: this.name(dto.name), location: dto.location?.trim() || null, time_zone: dto.timeZone === undefined ? league.time_zone : this.timeZone(dto.timeZone),
       period_count: dto.periodCount ?? league.period_count, period_minutes: dto.periodMinutes ?? league.period_minutes, overtime_minutes: dto.overtimeMinutes ?? league.overtime_minutes, bonus_fouls: dto.bonusFouls ?? league.bonus_fouls,
       updated_at: new Date() }).where('id', '=', id).returningAll().executeTakeFirstOrThrow();
@@ -372,6 +389,8 @@ export class LeagueService {
   async publication(user: string, id: string, dto: PublicationDto) { return this.db.transaction().execute(async (tx) => {
     const league = await this.league(user, id, tx);
     await sql`select pg_advisory_xact_lock(hashtextextended('shotclock:league-slug', 0))`.execute(tx);
+    await requireLeagueOwner(tx, id, user);
+    await logActivity(tx, league.organization_id, user, dto.published ? 'league.published' : 'league.unpublished', id);
     let slug = dto.slug ?? league.slug;
     if (!slug && dto.published) {
       const base = slugify(league.name, 'league');
@@ -432,14 +451,28 @@ export class LeagueService {
     const slug = uniqueSlug(slugify(values.name, 'season'), new Set(taken.map((row) => row.slug)));
     const season = await tx.insertInto('league.seasons').values({ league_id: league, ...values, slug }).returningAll().returning(seasonDates).executeTakeFirstOrThrow();
     await tx.insertInto('league.divisions').values({ season_id: season.id, name: 'Open', max_age: null }).execute();
+    await logLeagueActivity(tx, league, user, 'season.created', season.id);
     return season;
   }); }
   async getSeason(user: string, id: string) { await this.season(user, id); return this.db.selectFrom('league.seasons').selectAll().select(seasonDates).where('id', '=', id).executeTakeFirstOrThrow(); }
-  async editSeason(user: string, id: string, dto: SeasonDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); const dates = this.dates(dto); await this.checkRegistrations(tx, { seasonId: id }, { start: dates.start_date }); return tx.updateTable('league.seasons').set({ ...dates, updated_at: new Date() }).where('id', '=', id).returningAll().returning(seasonDates).executeTakeFirstOrThrow(); }); }
+  async editSeason(user: string, id: string, dto: SeasonDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); const dates = this.dates(dto); await this.checkRegistrations(tx, { seasonId: id }, { start: dates.start_date }); await logLeagueActivity(tx, season.league_id, user, 'season.updated', id); return tx.updateTable('league.seasons').set({ ...dates, updated_at: new Date() }).where('id', '=', id).returningAll().returning(seasonDates).executeTakeFirstOrThrow(); }); }
   async divisions(user: string, seasonId: string) { await this.season(user, seasonId); return this.db.selectFrom('league.divisions').selectAll().where('season_id', '=', seasonId).orderBy('name').orderBy('id').execute(); }
   async createDivision(user: string, seasonId: string, dto: DivisionDto) { return this.mutation(() => this.db.transaction().execute(async (tx) => { const season = await this.season(user, seasonId, tx, true); this.editable(season.status); const minAge = dto.minAge ?? null; const maxAge = dto.maxAge ?? null; this.ageRange(minAge, maxAge); return tx.insertInto('league.divisions').values({ season_id: seasonId, name: this.name(dto.name), min_age: minAge, max_age: maxAge }).returningAll().executeTakeFirstOrThrow(); })); }
   async editDivision(user: string, id: string, dto: UpdateDivisionDto) { return this.mutation(() => this.db.transaction().execute(async (tx) => { const initial = await this.division(user, id, tx); const season = await this.season(user, initial.season_id, tx, true); this.editable(season.status); const division = await this.division(user, id, tx); const minAge = dto.minAge === undefined ? division.min_age : dto.minAge; const maxAge = dto.maxAge === undefined ? division.max_age : dto.maxAge; this.ageRange(minAge, maxAge); await this.checkRegistrations(tx, { divisionId: id }, { minAge, maxAge }); return tx.updateTable('league.divisions').set({ name: dto.name === undefined ? division.name : this.name(dto.name), min_age: minAge, max_age: maxAge, updated_at: new Date() }).where('id', '=', id).returningAll().executeTakeFirstOrThrow(); })); }
-  async deleteDivision(user: string, id: string) { return this.db.transaction().execute(async (tx) => { const division = await this.division(user, id, tx); const season = await this.season(user, division.season_id, tx, true); if (season.status !== 'draft') throw new BadRequestException('Divisions can only be deleted in draft seasons'); const team = await tx.selectFrom('league.season_teams').select('id').where('division_id', '=', id).executeTakeFirst(); const game = await tx.selectFrom('league.games').select('id').where('division_id', '=', id).executeTakeFirst(); if (team || game) throw new BadRequestException('Only empty divisions can be deleted'); await tx.deleteFrom('league.divisions').where('id', '=', id).execute(); return { deleted: true }; }); }
+  async deleteDivision(user: string, id: string) {
+    return this.db.transaction().execute(async tx => {
+      const division = await this.division(user, id, tx);
+      const season = await this.season(user, division.season_id, tx, true);
+      const org = await requireLeagueOwner(tx, season.league_id, user);
+      if (season.status !== 'draft') throw new BadRequestException('Divisions can only be deleted in draft seasons');
+      const team = await tx.selectFrom('league.season_teams').select('id').where('division_id', '=', id).executeTakeFirst();
+      const game = await tx.selectFrom('league.games').select('id').where('division_id', '=', id).executeTakeFirst();
+      if (team || game) throw new BadRequestException('Only empty divisions can be deleted');
+      await tx.deleteFrom('league.divisions').where('id', '=', id).execute();
+      await logActivity(tx, org, user, 'division.deleted', id);
+      return { deleted: true };
+    });
+  }
   async transition(user: string, id: string, status: 'draft' | 'active' | 'completed') {
     const season = await this.applyTransition(user, id, status);
     if (status === 'draft') await this.events.record('season_returned_to_draft', { userId: user, metadata: { seasonId: id, name: season.name } });
@@ -459,6 +492,7 @@ export class LeagueService {
         if (!hasCompleted('final') || (schedule.third_place && !hasCompleted('third_place'))) throw new BadRequestException('Complete the required playoff games before completing the season');
       }
     }
+    await logLeagueActivity(tx, season.league_id, user, 'season.' + status, id);
     return tx.updateTable('league.seasons').set({ status, updated_at: new Date() }).where('id', '=', id).returningAll().returning(seasonDates).executeTakeFirstOrThrow();
   }); }
   async teams(user: string, league: string) { await this.league(user, league); return this.db.selectFrom('league.teams').selectAll().where('league_id', '=', league).orderBy('name').execute(); }
@@ -557,6 +591,7 @@ export class LeagueService {
   })); }
   async removeTeamRegistration(user: string, id: string) { return this.db.transaction().execute(async (tx) => {
     const { team } = await this.draftTeamRegistration(user, id, tx);
+    await logActivity(tx, await requireLeagueOwner(tx, team.league_id, user), user, 'team.unregistered', id);
     await this.ensureDivisionRegistrationsEditable(tx, team.division_id);
     await this.ensureNoGames(tx, id);
     const roster = await tx.selectFrom('league.rosters').select('id').where('season_team_id', '=', id).executeTakeFirst();
@@ -569,6 +604,7 @@ export class LeagueService {
     if (!initial) throw new NotFoundException();
     await this.playerLock(initial.player_id, tx);
     const season = await this.season(user, initial.season_id, tx, true);
+    await logActivity(tx, await requireLeagueOwner(tx, season.league_id, user), user, 'roster.removed', id);
     if (season.status !== 'draft') throw new BadRequestException('Roster removal requires a draft season');
     const roster = await tx.selectFrom('league.rosters').selectAll().where('id', '=', id).executeTakeFirst();
     if (!roster || roster.player_id !== initial.player_id) throw new ConflictException('Roster changed; retry the removal');
@@ -585,7 +621,7 @@ export class LeagueService {
       .innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .innerJoin('league.divisions as d', 'd.id', 'st.division_id')
       .select(['st.id', 'st.team_id', 'st.division_id', 'd.name as division_name', 't.name as team_name', 't.abbreviation', 's.id as season_id', 's.name as season_name', 's.status as season_status', 'l.id as league_id', 'l.name as league_name', 'o.id as organization_id', 'o.suspended_at', 'o.archived_at as organization_archived_at'])
-      .where('st.id', '=', id).where('o.owner_user_id', '=', user).executeTakeFirst();
+      .where('st.id', '=', id).where(canManage(user, 'o.id', false)).executeTakeFirst();
     const { organization_archived_at: _archived, ...registration } = requireActiveOrganization(row);
     return registration;
   }
@@ -611,7 +647,7 @@ export class LeagueService {
     await this.playerLock(id, tx);
     const source = await tx.selectFrom('league.players as p').innerJoin('league.organization_players as op', 'op.player_id', 'p.id')
       .select(['p.first_name', 'p.last_name', 'p.position', sql<string | null>`p.date_of_birth::text`.as('date_of_birth')])
-      .where('op.organization_id', '=', organization).where('p.id', '=', id).executeTakeFirst();
+      .where('op.organization_id', '=', organization).where('op.processing_restricted_at','is',null).where('p.id', '=', id).executeTakeFirst();
     if (!source) throw new NotFoundException();
     const registrations = await tx.selectFrom('league.rosters as r').innerJoin('league.season_teams as st', 'st.id', 'r.season_team_id')
       .innerJoin('league.leagues as l', 'l.id', 'st.league_id').select(['r.id', 'r.season_id'])
@@ -622,6 +658,10 @@ export class LeagueService {
     await tx.insertInto('league.organization_players').values({ organization_id: organization, player_id: copy.id }).execute();
     if (registrations.length) await tx.updateTable('league.rosters').set({ player_id: copy.id, updated_at: new Date() })
       .where('id', 'in', registrations.map((registration) => registration.id)).where('player_id', '=', id).execute();
+    await tx.updateTable('league.publication_consents').set({player_id:copy.id})
+      .where('organization_id','=',organization).where('player_id','=',id).execute();
+    await tx.updateTable('auth.privacy_requests').set({player_id:copy.id})
+      .where('organization_id','=',organization).where('player_id','=',id).execute();
     await tx.deleteFrom('league.organization_players').where('organization_id', '=', organization).where('player_id', '=', id).execute();
     return { ...copy, requires_fork: false };
   }); }
@@ -629,15 +669,16 @@ export class LeagueService {
     await this.playerLock(id, tx);
     // An edit changes every linked organization, even when one owner has several.
     const owned = await tx.selectFrom('league.organization_players as op').innerJoin('league.organizations as o', 'o.id', 'op.organization_id')
-      .select(['o.archived_at', 'o.suspended_at']).where('op.player_id', '=', id).where('o.owner_user_id', '=', user)
+      .select(['o.owner_user_id', 'o.archived_at', 'o.suspended_at', 'op.processing_restricted_at']).where('op.player_id', '=', id).where(canManage(user))
       .orderBy('o.id').forShare('o').execute();
-    if (!owned.length) throw new NotFoundException();
+    if (!owned.length || (owned.length > 1 && owned.some((org) => org.owner_user_id !== user))) throw new NotFoundException();
     for (const org of owned) {
+      if (org.processing_restricted_at) throw new ConflictException('This player is under a privacy restriction.');
       ensureOrganizationVisible(org.archived_at);
       ensureNotSuspended(org.suspended_at);
     }
     ensureNotArchived(...owned.map((org) => org.archived_at));
-    const other = await tx.selectFrom('league.organization_players as op').innerJoin('league.organizations as o', 'o.id', 'op.organization_id').select('op.player_id').where('op.player_id', '=', id).where('o.owner_user_id', '!=', user).executeTakeFirst();
+    const other = await tx.selectFrom('league.organization_players as op').innerJoin('league.organizations as o', 'o.id', 'op.organization_id').select('op.player_id').where('op.player_id', '=', id).where(sql<boolean>`not ${canManage(user)}`).executeTakeFirst();
     if (other) throw new NotFoundException();
     const registrations = await tx.selectFrom('league.rosters').select('season_id').where('player_id', '=', id).orderBy('season_id').execute();
     for (const row of registrations) await tx.selectFrom('league.seasons').select('id').where('id', '=', row.season_id).forUpdate().executeTakeFirstOrThrow();
@@ -650,7 +691,7 @@ export class LeagueService {
     await this.playerLock(dto.playerId, tx);
     const st = await this.seasonTeam(user, id, tx); const season = await this.season(user, st.season_id, tx, true); this.editable(season.status);
     const league = await this.league(user, season.league_id, tx);
-    const player = await tx.selectFrom('league.players as p').innerJoin('league.organization_players as op', 'op.player_id', 'p.id').select(sql<string | null>`p.date_of_birth::text`.as('date_of_birth')).where('p.id', '=', dto.playerId).where('op.organization_id', '=', league.organization_id).executeTakeFirst();
+    const player = await tx.selectFrom('league.players as p').innerJoin('league.organization_players as op', 'op.player_id', 'p.id').select(sql<string | null>`p.date_of_birth::text`.as('date_of_birth')).where('p.id', '=', dto.playerId).where('op.organization_id', '=', league.organization_id).where('op.processing_restricted_at','is',null).executeTakeFirst();
     if (!player) throw new NotFoundException();
     const division = await this.divisionForSeason(season.id, st.division_id, tx);
     const dates = await tx.selectFrom('league.seasons').select(sql<string | null>`start_date::text`.as('start_date')).where('id', '=', season.id).executeTakeFirstOrThrow();
@@ -728,7 +769,12 @@ export class LeagueService {
     if (teams[0].division_id !== teams[1].division_id) throw new BadRequestException('Teams must belong to the same division');
     return { division_id: teams[0].division_id, home_season_team_id: dto.homeTeamId! as string | null, away_season_team_id: dto.awayTeamId! as string | null, scheduled_at: new Date(dto.scheduledAt), venue_id: dto.venueId ?? null };
   }
-  async createGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx); const values = await this.gameValues(user, season, dto, tx); return tx.insertInto('league.games').values({ season_id: id, ...values, duration_minutes: dto.durationMinutes ?? null, home_score: null, away_score: null }).returningAll().executeTakeFirstOrThrow(); }); }
+  private async checkPreliminaryChanges(tx: Database, divisions: string[]) {
+    const playoff = await tx.selectFrom('league.games').select('id')
+      .where('division_id', 'in', divisions).where('stage', '!=', 'preliminary').executeTakeFirst();
+    if (playoff) throw new BadRequestException('Remove the playoff bracket before adding preliminary games or changing their teams.');
+  }
+  async createGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx); const values = await this.gameValues(user, season, dto, tx); await this.checkPreliminaryChanges(tx, [values.division_id]); return tx.insertInto('league.games').values({ season_id: id, ...values, duration_minutes: dto.durationMinutes ?? null, home_score: null, away_score: null }).returningAll().executeTakeFirstOrThrow(); }); }
   async editGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => {
     const initial = await tx.selectFrom('league.games').select(['season_id']).where('id', '=', id).executeTakeFirst(); if (!initial) throw new NotFoundException();
     const season = await this.season(user, initial.season_id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx);
@@ -742,6 +788,7 @@ export class LeagueService {
       || game.venue_id !== values.venue_id || (dto.durationMinutes !== undefined && game.duration_minutes !== dto.durationMinutes);
     const participantsChanged = game.home_season_team_id !== values.home_season_team_id || game.away_season_team_id !== values.away_season_team_id;
     if (!scheduleChanged && !participantsChanged) return game;
+    if (participantsChanged) await this.checkPreliminaryChanges(tx, [game.division_id, values.division_id]);
 
     const start = values.scheduled_at.getTime();
     const end = start + duration * 60_000;
@@ -884,6 +931,7 @@ export class LeagueService {
     if (season.status === 'draft' || (season.status === 'completed' && game.status !== 'completed')) throw new BadRequestException('Season is not active');
     const live = await tx.selectFrom('league.game_live_states').select('game_id').where('game_id', '=', id).executeTakeFirst();
     if (live) throw new BadRequestException('This game is scored live. Reopen it in the scorekeeper console to correct it.');
+    await logLeagueActivity(tx, season.league_id, user, game.status === 'completed' ? 'score.corrected' : 'score.recorded', id);
     return this.writeGameResult(tx, season.id, game, dto, null);
   }); }
   async forfeit(user: string, id: string, dto: ForfeitDto) { return this.db.transaction().execute(async (tx) => {
@@ -899,6 +947,7 @@ export class LeagueService {
     if (dto.forfeitingTeamId !== game.home_season_team_id && dto.forfeitingTeamId !== game.away_season_team_id) throw new BadRequestException('The forfeiting team must be a participant in this game');
     const stats = await tx.selectFrom('league.player_game_stats').select('id').where('game_id', '=', id).executeTakeFirst();
     if (stats) throw new BadRequestException('A game with player statistics cannot be marked as a forfeit');
+    await logLeagueActivity(tx, season.league_id, user, 'game.forfeited', id);
     const homeForfeits = dto.forfeitingTeamId === game.home_season_team_id;
     return this.writeGameResult(tx, season.id, game, { homeScore: homeForfeits ? 0 : 20, awayScore: homeForfeits ? 20 : 0 }, dto.forfeitingTeamId);
   }); }

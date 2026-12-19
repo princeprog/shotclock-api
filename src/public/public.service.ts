@@ -3,7 +3,8 @@ import { sql } from 'kysely';
 import { DatabaseService } from '../database/database.service';
 import { calculateStandings } from '../league/standings';
 import { labelPending } from '../league/bracket';
-import { liveSnapshot } from '../league/live-snapshot';
+import { playerStatistics } from '../league/player-statistics';
+import { spectatorViews } from './player-publication';
 import { statLeaders, teamForm, teamStats, winPct, type ResultGame, type StatTeam } from './team-stats';
 
 // Read-only data for the public website. Only published leagues in unarchived organizations, and their
@@ -254,12 +255,12 @@ export class PublicService {
     };
   }
 
-  // One game with its live state, box score and recent plays. Player names and stats are public once a league is published.
+  // Manual scores, forfeits and unapproved players never produce a public box score.
   async game(leagueSlug: string, seasonSlug: string, gameId: string) {
     const { league, season } = await this.resolveSeason(leagueSlug, seasonSlug);
     const game = await this.db.selectFrom('league.games').select('id').where('id', '=', gameId).where('season_id', '=', season.id).executeTakeFirst();
     if (!game) throw new NotFoundException();
-    return { league: leagueView(league), season: seasonView(season), game: await liveSnapshot(this.db, gameId, false) };
+    return { league: leagueView(league), season: seasonView(season), game: (await spectatorViews(this.db, gameId)).game };
   }
 
   // A live stream is only opened for games in published leagues and their visible seasons.
@@ -271,26 +272,8 @@ export class PublicService {
 
   // Per-player totals and per-game averages from final games with recorded stats, best scorers first.
   private async playerStats(seasonId: string, filter: { divisionId?: string; seasonTeamId?: string }) {
-    let query = this.db.selectFrom('league.player_game_stats as pgs').innerJoin('league.games as g', 'g.id', 'pgs.game_id').innerJoin('league.rosters as r', 'r.id', 'pgs.roster_id')
-      .innerJoin('league.players as p', 'p.id', 'r.player_id').innerJoin('league.season_teams as st', 'st.id', 'r.season_team_id').innerJoin('league.teams as t', 't.id', 'st.team_id')
-      .select(['r.id as roster_id', 'r.jersey_number', 'p.first_name', 'p.last_name', 'st.id as season_team_id', 't.id as team_id', 't.name as team_name', 't.abbreviation',
-        sql<number>`count(distinct pgs.game_id)::int`.as('games'), sql<number>`sum(pgs.points)::int`.as('points'), sql<number>`sum(pgs.rebounds)::int`.as('rebounds'),
-        sql<number>`sum(pgs.assists)::int`.as('assists'), sql<number>`sum(pgs.steals)::int`.as('steals'), sql<number>`sum(pgs.blocks)::int`.as('blocks'),
-        sql<number>`sum(pgs.turnovers)::int`.as('turnovers'), sql<number>`sum(pgs.fouls)::int`.as('fouls')])
-      .where('g.season_id', '=', seasonId).where('g.status', '=', 'completed')
-      .groupBy(['r.id', 'r.jersey_number', 'p.first_name', 'p.last_name', 'st.id', 't.id', 't.name', 't.abbreviation']);
-    if (filter.divisionId) query = query.where('g.division_id', '=', filter.divisionId);
-    if (filter.seasonTeamId) query = query.where('r.season_team_id', '=', filter.seasonTeamId);
-    const average = (total: number, games: number) => Math.round((total / games) * 10) / 10;
-    return (await query.execute()).map((row) => {
-      const totals = { points: row.points, rebounds: row.rebounds, assists: row.assists, steals: row.steals, blocks: row.blocks, turnovers: row.turnovers, fouls: row.fouls };
-      return {
-        player: { rosterId: row.roster_id, name: `${row.first_name} ${row.last_name}`, jersey: row.jersey_number },
-        team: { id: row.season_team_id, teamId: row.team_id, name: row.team_name, abbreviation: row.abbreviation },
-        games: row.games, totals,
-        perGame: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, average(value, row.games)])) as typeof totals,
-      };
-    }).sort((a, b) => b.perGame.points - a.perGame.points || a.player.name.localeCompare(b.player.name));
+    const players = await playerStatistics(this.db, seasonId, { audience: 'public' }, filter);
+    return players.map(({ player, team, games, totals, perGame }) => ({ player, team, games, totals, perGame }));
   }
 
   async playerLeaders(leagueSlug: string, seasonSlug: string, divisionId?: string) {

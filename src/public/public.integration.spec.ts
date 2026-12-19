@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ databaseTests('public website API against isolated PostgreSQL', () => {
     const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password, name: 'Owner Person' }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-    return { email, auth: `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}` };
+    return { email, auth: `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}` };
   }
   const pub = (url: string) => request(app.getHttpServer()).get(`/public${url}`);
 
@@ -50,6 +51,14 @@ databaseTests('public website API against isolated PostgreSQL', () => {
     const [kings, hawks] = (await api.get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body;
     const player = (await api.post(`/organizations/${org.id}/players`, { firstName: 'Secret', lastName: 'Minor', dateOfBirth: '2012-02-03' }).expect(201)).body;
     await api.post(`/season-teams/${hawks.id}/roster`, { playerId: player.id }).expect(201);
+    const grants = `/seasons/${season.id}/consents`;
+    const consent = { playerId: player.id, consentDate: '2025-11-11', expiresAt: new Date(Date.now() + 86400_000).toISOString(),
+      approvedFields: ['name', 'jersey', 'stats', 'plays'], evidenceReference: 'TEST-102', authority: 'guardian' };
+    await api.post(grants, { ...consent, authority: 'adult' }).expect(400);
+    await api.post(grants, { ...consent, attachment: 'test' }).expect(400);
+    const grant = (await api.post(grants, consent).expect(201)).body;
+    const permissions = await api.get(grants).expect(200).expect('Cache-Control', /no-store/);
+    expect(permissions.body.players).toMatchObject([{ playerId: player.id, consentId: grant.id, authority: 'guardian' }]);
     const played = (await api.post(`/seasons/${season.id}/games`, { homeTeamId: hawks.id, awayTeamId: kings.id, scheduledAt: '2026-06-06T10:00:00.000Z' }).expect(201)).body;
     await api.post(`/seasons/${season.id}/games`, { homeTeamId: kings.id, awayTeamId: hawks.id, scheduledAt: '2026-06-13T10:00:00.000Z' }).expect(201);
 
@@ -74,6 +83,12 @@ databaseTests('public website API against isolated PostgreSQL', () => {
     expect(directory.items.find((item: { slug: string }) => item.slug === slug)).toMatchObject({ teamCount: 2, divisionCount: 1, season: { slug: 'summer-2026', status: 'active' } });
 
     const base = `/leagues/${slug}/seasons/summer-2026`;
+    const manual = (await pub(`${base}/games/${played.id}`).expect(200).expect('Cache-Control', /no-store/)).body.game;
+    const consoleGame = async (id: string) => (await api.get(`/games/${id}/live`).expect(200)).body;
+    for (const result of [manual, await consoleGame(played.id)]) {
+      expect(result).toMatchObject({ live: false, forfeit: null, home: { score: 81, players: [] },
+        away: { score: 66, players: [] }, bestPlayer: null, plays: [] });
+    }
     expect((await pub(base).expect(200)).body).toMatchObject({ defaultDivision: open.id, divisions: [{ id: open.id, name: 'Open', teamCount: 2 }] });
     const standings = (await pub(`${base}/standings`).expect(200)).body;
     expect(standings.rows[0]).toMatchObject({ rank: 1, team: { id: hawks.id, name: 'Riverside Hawks' }, wins: 1, losses: 0, pointDifference: 15, streak: 'W1', lastFive: ['W'] });
@@ -91,6 +106,15 @@ databaseTests('public website API against isolated PostgreSQL', () => {
 
     const everything = JSON.stringify([detail, directory, standings, stats, results, team, (await pub(`${base}/teams`).expect(200)).body]);
     for (const secret of [owner.email, 'Owner Person', 'Secret', 'Minor', '2012-02-03', org.owner_user_id]) expect(everything).not.toContain(secret);
+
+    const upcoming = (await pub(`${base}/games?view=upcoming`).expect(200)).body.games[0];
+    await api.post(`/games/${upcoming.id}/forfeit`, { forfeitingTeamId: hawks.id }).expect(201);
+    const forfeit = (await pub(`${base}/games/${upcoming.id}`).expect(200)).body.game;
+    for (const result of [forfeit, await consoleGame(upcoming.id)]) {
+      expect(result).toMatchObject({ live: false, forfeit: 'away', home: { score: 20, players: [] },
+        away: { score: 0, players: [] }, bestPlayer: null, plays: [] });
+    }
+    expect((await pub(`${base}/stats/players`).expect(200)).body.players).toEqual([]);
 
     // Only the owner can publish, web addresses are unique, and archiving hides the league.
     const other = as((await login()).auth);

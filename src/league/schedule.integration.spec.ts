@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +43,7 @@ databaseTests('automatic scheduling against disposable PostgreSQL', () => {
     const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((item) => item.email === email)!.token }).expect(200);
-    const response = await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200);
+    const response = await loginForLeague(app.getHttpServer(), { email, password });
     return `Bearer ${response.body.accessToken}`;
   }
 
@@ -71,8 +72,92 @@ databaseTests('automatic scheduling against disposable PostgreSQL', () => {
     const playoffs = `/divisions/${division.id}/playoffs`;
     const games = async (): Promise<StoredGame[]> => (await get(`/seasons/${season.id}/games?divisionId=${division.id}`).expect(200)).body;
     const score = (id: string, homeScore: number, awayScore: number) => post(`/games/${id}/score`, { homeScore, awayScore });
-    return { owner, post, get, patch, del, league, season, division, teams, availability, playoffAvailability, schedule, playoffs, games, score };
+    const manual = (home: number, away: number, hour: number) => post(`/seasons/${season.id}/games`, {
+      homeTeamId: teams[home].id, awayTeamId: teams[away].id, scheduledAt: `2025-02-01T${hour}:00:00Z`, venueId: venue.id,
+    });
+    const metadata = () => app.get(DatabaseService).db.selectFrom('league.division_schedules').selectAll()
+      .where('division_id', '=', division.id).executeTakeFirst();
+    return { owner, post, get, patch, del, league, season, division, teams, availability, playoffAvailability, schedule, playoffs, games, score, manual, metadata };
   }
+
+  it('names teams missing from manual preliminaries and rechecks coverage at bracket save', async () => {
+    const f = await fixture();
+    const input = { availability: f.playoffAvailability };
+    await f.post(`${f.playoffs}/preview`, input).expect(400);
+    await f.manual(0, 1, 10).expect(201);
+    const status = (await f.get(`${f.schedule}/status`).expect(200)).body;
+    expect(status).toMatchObject({ manualPreliminaries: true, hasSchedule: false, canGeneratePreliminary: false, playoffStage: null,
+      playoffReason: expect.stringMatching(/preliminary game.*Charlie.*Delta/) });
+    expect((await f.post(`${f.playoffs}/preview`, input).expect(400)).body.message).toBe(status.playoffReason);
+    await f.manual(2, 3, 11).expect(201);
+    const { games } = (await f.post(`${f.playoffs}/preview`, input).expect(201)).body;
+    expect(await f.metadata()).toBeUndefined();
+    await f.post(`/leagues/${f.league.id}/teams`, { name: 'Echo', seasonId: f.season.id, divisionId: f.division.id }).expect(201);
+    expect((await f.post(f.playoffs, { ...input, games }).expect(400)).body.message).toMatch(/preliminary game.*Echo/);
+    expect(await f.metadata()).toBeUndefined();
+    expect(await f.games()).toHaveLength(2);
+  });
+
+  it('keeps uneven manual preliminaries and fills the top four only after the last result', async () => {
+    const f = await fixture();
+    await f.manual(0, 1, 10).expect(201);
+    await f.manual(0, 2, 11).expect(201);
+    await f.manual(1, 3, 12).expect(201);
+    await f.post(`/seasons/${f.season.id}/status`, { status: 'active' }).expect(201);
+    const [first, second, last] = await f.games();
+    await f.score(first.id, 12, 9).expect(201);
+    const before = await f.games();
+    const input = { availability: f.playoffAvailability, playoffTeams: 8, thirdPlace: true };
+    expect((await f.get(`${f.schedule}/status`).expect(200)).body).toMatchObject({
+      manualPreliminaries: true, hasSchedule: false, hasPlayoffGames: false, canGeneratePreliminary: false, playoffStage: 'semifinal',
+    });
+    const { games }: { games: PreviewGame[] } = (await f.post(`${f.playoffs}/preview`, input).expect(201)).body;
+    expect(games.map((game) => game.stage).sort()).toEqual(['final', 'semifinal', 'semifinal', 'third_place']);
+    expect(games.filter((game) => game.stage === 'semifinal').map((game) => game.homeTeamId).sort())
+      .toEqual([`${f.division.id}:seed-1`, `${f.division.id}:seed-2`]);
+    await f.post(f.playoffs, { ...input, games: games.slice(1) }).expect(400);
+    expect(await f.metadata()).toBeUndefined();
+    await f.post(f.playoffs, { ...input, games }).expect(201);
+    const schedule = await f.metadata();
+    expect(schedule).toMatchObject({ format: 'manual', playoffs: true, playoff_teams: 4, third_place: true,
+      team_ids: f.teams.map((team) => team.id).sort() });
+    await f.manual(2, 3, 14).expect(400);
+    await f.patch(`/games/${last.id}`, {
+      homeTeamId: f.teams[1].id, awayTeamId: f.teams[2].id, scheduledAt: '2025-02-01T12:00:00Z',
+    }).expect(400);
+    const stored = await f.games();
+    expect(stored.filter((game) => game.stage === 'preliminary')).toEqual(before);
+    for (const game of stored.filter((game) => game.stage !== 'preliminary')) expect(game).toMatchObject({ schedule_id: schedule!.id });
+    await f.post(f.playoffs, { ...input, games }).expect(400);
+    await f.post(`/leagues/${f.league.id}/teams`, { name: 'Echo', seasonId: f.season.id, divisionId: f.division.id }).expect(400);
+    await f.del(`/games/${last.id}`).expect(400);
+    await f.score(second.id, 18, 9).expect(201);
+    const semifinals = async () => (await f.games()).filter((game) => game.stage === 'semifinal');
+    for (const game of await semifinals()) expect(game).toMatchObject({ home_season_team_id: null, away_season_team_id: null });
+    await f.score(last.id, 11, 1).expect(201);
+    const standings = (await f.get(`/seasons/${f.season.id}/standings?divisionId=${f.division.id}`).expect(200)).body;
+    expect((await semifinals()).map((game) => [game.home_season_team_id, game.away_season_team_id]).sort())
+      .toEqual([[standings[0].id, standings[3].id], [standings[1].id, standings[2].id]].sort());
+  });
+
+  it('releases manual schedule metadata only after the last playoff game is removed', async () => {
+    const f = await fixture();
+    await f.manual(0, 1, 10).expect(201);
+    await f.manual(2, 3, 11).expect(201);
+    const input = { availability: f.playoffAvailability };
+    const { games } = (await f.post(`${f.playoffs}/preview`, input).expect(201)).body;
+    await f.post(f.playoffs, { ...input, games }).expect(201);
+    const stored = await f.games();
+    const [one, two] = stored.filter((game) => game.stage === 'semifinal');
+    await f.del(`/games/${stored.find((game) => game.stage === 'final')!.id}`).expect(200);
+    expect((await f.get(`${f.schedule}/status`).expect(200)).body).toMatchObject({ playoffStage: 'final', hasPlayoffGames: true });
+    await f.del(`/games/${one.id}`).expect(200);
+    expect(await f.metadata()).toBeDefined();
+    await f.del(`/games/${two.id}`).expect(200);
+    expect(await f.metadata()).toBeUndefined();
+    expect(await f.games()).toHaveLength(2);
+    expect((await f.get(`${f.schedule}/status`).expect(200)).body).toMatchObject({ playoffStage: 'semifinal', hasPlayoffGames: false });
+  });
 
   it('isolates schedule status, previews, saves and removal by owner', async () => {
     const f = await fixture();
@@ -323,7 +408,11 @@ databaseTests('automatic scheduling against disposable PostgreSQL', () => {
     await f.patch(`/games/${first.id}`, { homeTeamId: first.home_season_team_id, awayTeamId: replacement.id,
       scheduledAt: '2025-02-02T20:00:00Z', venueId: f.availability.venueIds[0] }).expect(400);
     await f.del(`/games/${first.id}`).expect(200);
-    expect((await f.get(`${f.schedule}/status`).expect(200)).body.hasSchedule).toBe(true);
+    // All four teams still appear, but a damaged round robin cannot switch to manual eligibility.
+    expect((await f.get(`${f.schedule}/status`).expect(200)).body).toMatchObject({
+      hasSchedule: true, manualPreliminaries: false, playoffStage: null, playoffReason: expect.stringMatching(/generated round robin/),
+    });
+    await f.post(`${f.playoffs}/preview`, { availability: f.playoffAvailability }).expect(400);
     for (const game of games.slice(1)) await f.del(`/games/${game.id}`).expect(200);
     expect(await f.games()).toHaveLength(0);
     expect((await f.get(`${f.schedule}/status`).expect(200)).body).toMatchObject({ hasSchedule: false, canGeneratePreliminary: true });

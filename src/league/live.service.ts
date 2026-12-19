@@ -1,6 +1,8 @@
 import { permissionsFor, requireDuty, roleForGame, type Duty } from './official-access';
+import { logGameActivity } from './organization-access';
 import { scoreboard } from '../public/venue.service';
 import { applyCommand, checkPeriod, control } from './clock-state';
+import { changeTimeoutClaim, endPeriodTimeout, scorerRequest } from './linked-timeouts';
 import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Transaction, type UpdateObject } from 'kysely';
@@ -45,13 +47,12 @@ export class LiveService {
     return game;
   }
   private async liveState(tx: Transaction<DB>, gameId: string, deviceId: string, user: string) {
-    const state = await tx.selectFrom('league.game_live_states').selectAll().where('game_id', '=', gameId).executeTakeFirst();
-    if (!state || state.finished_at) throw new BadRequestException('This game is not live');
+    const state = await this.openState(tx, gameId);
     if (state.scorer_device_id !== deviceId || state.scorer_user_id !== user) throw new ConflictException(SCORER_MOVED);
     return state;
   }
   private async openState(tx: Transaction<DB>, gameId: string) {
-    const state = await tx.selectFrom('league.game_live_states').selectAll().where('game_id', '=', gameId).executeTakeFirst();
+    const state = await tx.selectFrom('league.game_live_states').selectAll().where('game_id', '=', gameId).forUpdate().executeTakeFirst();
     if (!state || state.finished_at) throw new BadRequestException('This game is not live');
     return state;
   }
@@ -72,14 +73,24 @@ export class LiveService {
   }
 
   async get(user: string, gameId: string) {
-    const { role } = await this.access(user, gameId, this.db);
+    const { role, forfeited_by_season_team_id: forfeitedBy } = await this.access(user, gameId, this.db);
     const permissions = permissionsFor(role);
     const snapshot = await this.snapshot(gameId);
+    // A direct console visit can open a manual final. There are no individual
+    // appearances or plays to infer from the two teams' registered rosters.
+    if (permissions.score && snapshot.finalScore && !snapshot.live) {
+      const forfeit = !forfeitedBy ? null : forfeitedBy === snapshot.home.seasonTeamId ? 'home' : 'away';
+      return {
+        ...snapshot, role, permissions, forfeit, bestPlayer: null, plays: [],
+        home: { ...snapshot.home, score: snapshot.finalScore.home ?? snapshot.home.score, players: [] },
+        away: { ...snapshot.away, score: snapshot.finalScore.away ?? snapshot.away.score, players: [] },
+      };
+    }
     if (permissions.score) return { ...snapshot, role, permissions };
     // Allowlist the timekeeper response on every read and mutation. The public
     // scoreboard strips operator information, which this authenticated console needs.
     return { ...scoreboard(snapshot), role, permissions, divisionName: snapshot.divisionName,
-      timingAvailable: snapshot.timingAvailable, timing: snapshot.timing };
+      timingAvailable: snapshot.timingAvailable, timing: snapshot.timing, linkedTimeout: snapshot.linkedTimeout };
   }
 
   async start(user: string, gameId: string, dto: LiveStartDto) { await this.db.transaction().execute(async (tx) => {
@@ -106,19 +117,27 @@ export class LiveService {
 
   async clock(user:string,gameId:string,kind:'claim'|'release'|'heartbeat'|'commands',dto:ControlDto|CommandDto|ClaimDto) {
     await this.db.transaction().execute(async tx=>{
-      await this.writable(user,gameId,tx,'clock');
-      const s=await this.openState(tx,gameId);
       if(kind==='commands' && 'commandId' in dto){
-        const update=await applyCommand(tx,s,user,dto);
+        const request = scorerRequest(dto.action);
+        const game = await this.writable(user, gameId, tx, request ? 'score' : 'clock');
+        const solo = dto.action === 'chargeTimeout';
+        if (solo) requireDuty(game.role, 'score');
+        const state = request || solo
+          ? await this.liveState(tx, gameId, dto.deviceId, user)
+          : await this.openState(tx, gameId);
+        const update=await applyCommand(tx,state,user,dto,[game.home_season_team_id, game.away_season_team_id]);
         if(update) await this.bump(tx,gameId,update);
         return;
       }
+      await this.writable(user,gameId,tx,'clock');
+      const s=await this.openState(tx,gameId);
       control(s,user,dto,kind==='claim'?dto:undefined);
       if(kind==='heartbeat'){
         await tx.updateTable('league.game_live_states').set({clock_seen_at:new Date()}).where('game_id','=',gameId).execute();
         return;
       }
       const claim=kind==='claim';
+      await changeTimeoutClaim(tx, s, claim && !s.clock_device_id);
       await this.bump(tx,gameId,{clock_user_id:claim?user:null,clock_device_id:claim?dto.deviceId:null,
         clock_seen_at:claim?new Date():null,clock_changed_at:new Date(),clock_epoch:s.clock_epoch+1,clock_revision:s.clock_revision+1});
     });
@@ -148,8 +167,11 @@ export class LiveService {
   // Scoring ownership remains exclusive, including games created by the retired clock operator flow.
   async claim(user: string, gameId: string, deviceId: string) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
-    await this.openState(tx, gameId);
-    await this.bump(tx, gameId, { scorer_device_id: deviceId, scorer_user_id: user, scorer_seen_at: new Date() });
+    const state = await this.openState(tx, gameId);
+    if (state.scorer_device_id === deviceId && state.scorer_user_id === user) return;
+    if (state.timing_mode !== 'stats') await changeTimeoutClaim(tx, state);
+    await this.bump(tx, gameId, { scorer_device_id: deviceId, scorer_user_id: user, scorer_seen_at: new Date(),
+      scorer_claim_id: sql`gen_random_uuid()` });
   }); return this.get(user, gameId); }
 
   // Plays carry IDs made on the device, so a batch sent again after a lost response is not counted twice.
@@ -165,6 +187,8 @@ export class LiveService {
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
     const dnp = new Set((await tx.selectFrom('league.game_participation').select('roster_id').where('game_id', '=', gameId).where('status', '=', 'dnp').execute()).map((row) => row.roster_id));
     const known = new Set((await tx.selectFrom('league.game_events').select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
+    const reserved = state.timing_mode === 'stats' ? null : new Set((await tx.selectFrom('league.game_timeouts')
+      .select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
     let sequence = (await tx.selectFrom('league.game_events').select(sql<number>`coalesce(max(sequence), 0)`.as('last')).where('game_id', '=', gameId).executeTakeFirstOrThrow()).last;
     const fouls = new Map((await tx.selectFrom('league.game_events').select(['roster_id', sql<number>`count(*)::int`.as('count')]).where('game_id', '=', gameId)
       .where('kind', '=', 'foul').where('voided_at', 'is', null).where('roster_id', 'is not', null).groupBy('roster_id').execute()).map((row) => [row.roster_id!, row.count]));
@@ -173,6 +197,8 @@ export class LiveService {
       if (known.has(event.id)) continue;
       const playerKind = (PLAYER_KINDS as readonly string[]).includes(event.kind);
       const problem = state.timing_mode !== 'stats' && (event.period > state.period || (event.clockMs ?? 0) > this.periodLength(state, event.period)) ? 'Invalid play time'
+        : state.timing_mode !== 'stats' && event.kind === 'timeout' ? 'Use the team timeout controls for timed games.'
+        : reserved?.has(event.id) ? 'This ID belongs to a team timeout.'
         : !sides.includes(event.seasonTeamId) ? 'A play must belong to one of the two teams'
         : playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId ? 'Choose a player from that team’s roster'
         : !playerKind && event.rosterId ? 'A timeout belongs to the team, not a player'
@@ -203,6 +229,9 @@ export class LiveService {
     // A play the server never saved is a rejected change, not a sign that the game or access is gone.
     if (!event) throw new BadRequestException('This play was not saved, so there is nothing to undo.');
     if (event.kind === 'period_end') throw new BadRequestException('A period change cannot be undone');
+    // Undo only the charge. Scoring access never gives control of the countdown.
+    if (event.kind === 'timeout' && !event.voided_at) await tx.updateTable('league.game_timeouts')
+      .set({ status: 'cancelled', updated_at: new Date() }).where('game_id', '=', gameId).where('id', '=', eventId).execute();
     if (!event.voided_at) await tx.updateTable('league.game_events').set({ voided_at: new Date(), voided_by_user_id: user }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
   }); return this.get(user, gameId); }
@@ -246,6 +275,12 @@ export class LiveService {
     if (original.voided_at || original.kind === 'period_end') throw new ConflictException('This play cannot be corrected.');
     if (original.revision !== dto.expectedRevision) throw new ConflictException('This play changed. Refresh its history before correcting it.');
     if (![game.home_season_team_id, game.away_season_team_id].includes(event.seasonTeamId)) throw new BadRequestException('Choose a team from this game.');
+    if (state.timing_mode !== 'stats' && (original.kind === 'timeout' || event.kind === 'timeout')) {
+      if (event.kind !== original.kind || event.period !== original.period)
+        throw new BadRequestException('A timed timeout can only be reassigned to the other team.');
+      await tx.updateTable('league.game_timeouts').set({ season_team_id: event.seasonTeamId })
+        .where('game_id', '=', gameId).where('id', '=', eventId).execute();
+    }
     if (event.period > state.period || (event.clockMs ?? 0) > this.periodLength(state, event.period)) throw new BadRequestException('Choose a valid period and time remaining.');
     if ((event.kind === 'points') !== (event.points !== undefined && event.points !== null)) throw new BadRequestException('Only a scoring play has points.');
     if (event.kind === 'timeout') {
@@ -268,6 +303,7 @@ export class LiveService {
     await tx.updateTable('league.game_events').set({ kind: after.kind, points: after.points, season_team_id: after.seasonTeamId, roster_id: after.rosterId,
       period: after.period, clock_ms: after.clockMs, revision: original.revision + 1 }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
+    await logGameActivity(tx, gameId, user, 'play.corrected');
   }); return this.get(user, gameId); }
 
   async history(user: string, gameId: string) {
@@ -291,6 +327,7 @@ export class LiveService {
     await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
     checkPeriod(state,dto);
+    await endPeriodTimeout(tx, state);
     if(state.timing_mode==='both') await tx.updateTable('league.game_shot_clocks').set({remaining_ms:sql`full_seconds * 1000`,running_since:null,visible:true}).where('game_id','=',gameId).execute();
     if (state.period >= 20) throw new BadRequestException('A game cannot have more periods');
     if (state.period >= state.period_count) {
@@ -309,6 +346,7 @@ export class LiveService {
     const game = await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
     const stopped = checkPeriod(state,dto);
+    await endPeriodTimeout(tx, state);
     if(state.timing_mode==='both') await tx.updateTable('league.game_shot_clocks').set({running_since:null,remaining_ms:0}).where('game_id','=',gameId).execute();
     if (state.period < state.period_count) throw new BadRequestException('Play every regulation period before finishing the game');
     const current = await this.snapshot(gameId, tx);
@@ -324,10 +362,10 @@ export class LiveService {
       clock_revision:state.clock_revision+1,clock_remaining_ms:stopped?.game??state.clock_remaining_ms,clock_running_since: null, clock_epoch: sql`clock_epoch + 1` });
   }); return this.get(user, gameId); }
 
-  // Only the owner reopens a finished live game, and only while nothing after it depends on its result.
+  // Management can reopen a finished live game only while nothing after it depends on its result.
   async reopen(user: string, gameId: string) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
-    if (game.owner_user_id !== user) throw new NotFoundException();
+    if (game.role !== 'owner' && game.role !== 'admin') throw new NotFoundException();
     const state = await tx.selectFrom('league.game_live_states').select('finished_at').where('game_id', '=', gameId).executeTakeFirst();
     if (game.status !== 'completed' || !state?.finished_at) throw new BadRequestException('Only finished live games can be reopened');
     if (game.stage === 'preliminary') {
@@ -343,5 +381,6 @@ export class LiveService {
     await tx.updateTable('league.venue_displays').set({revoked_at:new Date()}).where('game_id','=',gameId).where('revoked_at','is',null).execute();
     await this.bump(tx, gameId, { finished_at: null,clock_revision:sql`clock_revision+1`, clock_running_since: null, scorer_device_id: null, scorer_user_id: null, scorer_seen_at: null, table_mode: 'solo',
       clock_device_id: null, clock_user_id: null, clock_seen_at: null, clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
+    await logGameActivity(tx, gameId, user, 'game.reopened');
   }); return this.get(user, gameId); }
 }

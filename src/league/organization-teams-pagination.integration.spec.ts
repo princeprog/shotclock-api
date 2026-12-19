@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ databaseTests('organization team pagination against disposable PostgreSQL', () =
     const auth = app.get(AuthService);
     await auth.register(email, password);
     await auth.consumeAction(emails.find((item) => item.email === email)!.token, 'verify');
-    return `Bearer ${(await auth.login(email, password)).accessToken}`;
+    return `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}`;
   }
 
   beforeAll(async () => {

@@ -38,7 +38,7 @@ export class Orgs extends Page {
   @IsOptional() @IsIn(['asc', 'desc']) order?: 'asc' | 'desc';
 }
 export class Users extends Page {
-  @IsOptional() @IsIn(['owner', 'scorekeeper']) role?: string;
+  @IsOptional() @IsIn(['owner', 'admin', 'scorekeeper']) role?: string;
   @IsOptional() @IsIn(['true', 'false']) verified?: string;
 }
 export class Invites extends Page {

@@ -1,10 +1,34 @@
 import { databaseSsl } from '../database/database-ssl';
 import { leagueBucket } from '../league/league-rate-limit.guard';
 
-const limits = { read: 300, write: 60, schedule: 20, live: 600, anonymous: 60 };
+const limits = { read: 300, write: 60, roster: 120, imports: 15, schedule: 20, live: 600, anonymous: 60 };
 const env = (values: Record<string, string>) => ({ get: (key: string) => values[key] });
 
 describe('league rate limit buckets', () => {
+  it('budgets import reviews and saves together per user', () => {
+    for (const path of ['/league/seasons/s/roster-imports', '/league/seasons/s/roster-imports/preview/']) {
+      expect(leagueBucket('POST', path, true, limits)).toEqual(['imports', 15]);
+      expect(leagueBucket('POST', path, false, limits)).toEqual(['anonymous', 60]);
+    }
+  });
+  it('shares a separate write budget across players and roster entries', () => {
+    for (const [method, path] of [
+      ['POST', '/league/organizations/o/players'],
+      ['POST', '/league/organizations/o/players/p/fork'],
+      ['PATCH', '/league/players/p'],
+      ['DELETE', '/league/organizations/o/players/p'],
+      ['POST', '/league/season-teams/t/roster'],
+      ['PATCH', '/league/rosters/r'],
+      ['DELETE', '/league/rosters/r/'],
+    ]) {
+      expect(leagueBucket(method, path, true, limits)).toEqual(['roster', 120]);
+      expect(leagueBucket(method, path, false, limits)).toEqual(['anonymous', 60]);
+    }
+    expect(leagueBucket('GET', '/league/organizations/o/players', true, limits)).toEqual(['read', 300]);
+    expect(leagueBucket('HEAD', '/league/season-teams/t/roster', true, limits)).toEqual(['read', 300]);
+    expect(leagueBucket('PATCH', '/league/season-teams/t', true, limits)).toEqual(['write', 60]);
+    expect(leagueBucket('POST', '/league/players/p/consent', true, limits)).toEqual(['write', 60]);
+  });
   it('gives schedule planning and saving the tightest budget', () => {
     for (const path of ['/league/seasons/s/schedule/preview', '/league/seasons/s/schedule/estimate', '/league/seasons/s/playoffs/suggest', '/league/seasons/s/schedule', '/league/divisions/d/playoffs', '/league/seasons/s/schedule/calendar']) {
       expect(leagueBucket('POST', path, true, limits)).toEqual(['schedule', 20]);

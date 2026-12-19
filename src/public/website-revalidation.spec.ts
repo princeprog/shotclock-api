@@ -8,6 +8,8 @@ describe('website revalidation routing', () => {
     expect(routeResource('POST', `/league/games/${id}/score`)).toEqual({ resource: 'games', id });
     expect(routeResource('PATCH', `/league/leagues/${id}/publication`)).toEqual({ resource: 'leagues', id });
     expect(routeResource('DELETE', `/league/season-teams/${id}`)).toEqual({ resource: 'season-teams', id });
+    expect(routeResource('POST', `/league/seasons/${id}/consents`)).toEqual({ resource: 'seasons', id });
+    expect(routeResource('DELETE', `/league/consents/${id}`)).toEqual({ resource: 'consents', id });
     expect(routeResource('POST', `/league/seasons/${id}/schedule`)).toEqual({ resource: 'seasons', id });
   });
   it('refreshes large admin archives in batches and retries a failed delivery', async () => {

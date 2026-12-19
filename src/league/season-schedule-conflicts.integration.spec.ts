@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +31,7 @@ databaseTests('season schedule conflict handling against disposable PostgreSQL',
     const email = `${randomUUID()}@example.test`; const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((item) => item.email === email)!.token }).expect(200);
-    const owner = `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+    const owner = `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}`;
     const post = (url: string, body: object = {}) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', owner).send(body);
     const get = (url: string) => request(app.getHttpServer()).get(`/league${url}`).set('Authorization', owner);
     const org = (await post('/organizations', { name: 'Conflicts' }).expect(201)).body;

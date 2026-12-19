@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +33,7 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-    return { email, auth: `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}` };
+    return { email, auth: `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}` };
   }
 
   it('scores a game play by play, hands it between devices, and finishes it into the result and player stats', async () => {
@@ -207,9 +208,9 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await pair().expect(404);
     const read=()=>request(server).get(api+'/scoreboard').set('Authorization','Bearer '+session);
     const board=(await read().expect(200)).body;
-    // Venue boards list players by jersey number with points and fouls only, never names.
-    expect(board.home.players.length).toBeGreaterThan(0);
-    expect(board.home.players.map((player: object) => Object.keys(player).sort())).toEqual(board.home.players.map(() => ['fouls', 'jersey', 'points']));
+    // Pairing grants access to the board, not permission to publish player data.
+    expect(board.home.players).toEqual([]);
+    expect(board.away.players).toEqual([]);
     expect(board).not.toHaveProperty('scorer');
     expect(board.timing.operator).toBeNull();
     await request(server).delete('/league'+url+'/displays/'+display.id).set('Authorization',owner.auth).expect(200);

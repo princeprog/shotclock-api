@@ -70,6 +70,38 @@ export interface AuthAdminSessions {
   token_hash: string;
 }
 
+export interface AuthLegalAcceptances {
+  accepted_at: Generated<Timestamp>;
+  notice_version: string;
+  terms_version: string;
+  user_id: string;
+}
+
+export interface AuthPrivacyRequestEvents {
+  action: string;
+  admin_id: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<Int8>;
+  note: string;
+  request_id: string;
+}
+
+export interface AuthPrivacyRequests {
+  closed_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+  details: string;
+  id: Generated<string>;
+  kind: string;
+  organization_id: string | null;
+  player_id: string | null;
+  requester_id: string | null;
+  resolution: string | null;
+  restricted_at: Timestamp | null;
+  status: Generated<string>;
+  subject: string;
+  verified_at: Timestamp | null;
+}
+
 export interface AuthRateLimits {
   count: number;
   key: string;
@@ -179,6 +211,7 @@ export interface LeagueGameLiveStates {
   period_count: number;
   period_minutes: number;
   possession: string | null;
+  scorer_claim_id: Generated<string>;
   scorer_device_id: string | null;
   scorer_seen_at: Timestamp | null;
   scorer_user_id: string | null;
@@ -269,6 +302,21 @@ export interface LeagueGameShotClocks {
   visible: Generated<boolean>;
 }
 
+export interface LeagueGameTimeouts {
+  clock_epoch: number;
+  device_id: string;
+  game_id: string;
+  id: string;
+  period: number;
+  request_payload: string;
+  requested_at: Timestamp;
+  requested_by_user_id: string | null;
+  scorer_claim_id: string;
+  season_team_id: string;
+  status: string;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface LeagueInvitations {
   accepted_at: Timestamp | null;
   accepted_by_user_id: string | null;
@@ -309,6 +357,15 @@ export interface LeagueLeagues {
   updated_at: Generated<Timestamp>;
 }
 
+export interface LeagueOrganizationActivityLogs {
+  action: string;
+  actor_id: string | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  organization_id: string;
+  record_id: string | null;
+}
+
 export interface LeagueOrganizationInvitations {
   accepted_at: Timestamp | null;
   accepted_by: string | null;
@@ -327,9 +384,19 @@ export interface LeagueOrganizationInvitations {
   type: string;
 }
 
+export interface LeagueOrganizationMembers {
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  organization_id: string;
+  role: Generated<string>;
+  user_id: string;
+}
+
 export interface LeagueOrganizationPlayers {
+  anonymized_at: Timestamp | null;
   organization_id: string;
   player_id: string;
+  processing_restricted_at: Timestamp | null;
 }
 
 export interface LeagueOrganizations {
@@ -345,6 +412,20 @@ export interface LeagueOrganizations {
   suspended_by_admin_id: string | null;
   suspension_reason: string | null;
   updated_at: Generated<Timestamp>;
+}
+
+export interface LeagueOrganizationStaffInvitations {
+  accepted_at: Timestamp | null;
+  accepted_by: string | null;
+  created_at: Generated<Timestamp>;
+  delivery_status: Generated<string>;
+  email: string;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  invited_by: string | null;
+  organization_id: string;
+  revoked_at: Timestamp | null;
+  token_hash: string;
 }
 
 export interface LeaguePlayerGameStats {
@@ -372,6 +453,36 @@ export interface LeaguePlayers {
   position: string | null;
   updated_at: Generated<Timestamp>;
   user_id: string | null;
+}
+
+export interface LeaguePublicationConsents {
+  allow_downloads: Generated<boolean>;
+  approved_fields: string[];
+  authority: string;
+  consent_date: Timestamp;
+  evidence_reference: string;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  league_id: string;
+  organization_id: string;
+  player_id: string;
+  recorded_at: Generated<Timestamp>;
+  recorded_by: string;
+  season_id: string;
+  superseded_at: Timestamp | null;
+  withdrawn_at: Timestamp | null;
+  withdrawn_by: string | null;
+}
+
+export interface LeagueRosterImports {
+  actor_id: string | null;
+  created: number;
+  created_at: Generated<Timestamp>;
+  fingerprint: string;
+  id: string;
+  reused: number;
+  season_id: string;
+  skipped: number;
 }
 
 export interface LeagueRosters {
@@ -454,6 +565,9 @@ export interface DB {
   "auth.admin_accounts": AuthAdminAccounts;
   "auth.admin_activity_logs": AuthAdminActivityLogs;
   "auth.admin_sessions": AuthAdminSessions;
+  "auth.legal_acceptances": AuthLegalAcceptances;
+  "auth.privacy_request_events": AuthPrivacyRequestEvents;
+  "auth.privacy_requests": AuthPrivacyRequests;
   "auth.rate_limits": AuthRateLimits;
   "auth.refresh_tokens": AuthRefreshTokens;
   "auth.security_events": AuthSecurityEvents;
@@ -469,15 +583,21 @@ export interface DB {
   "league.game_shot_clock_commands": LeagueGameShotClockCommands;
   "league.game_shot_clock_history": LeagueGameShotClockHistory;
   "league.game_shot_clocks": LeagueGameShotClocks;
+  "league.game_timeouts": LeagueGameTimeouts;
   "league.games": LeagueGames;
   "league.invitations": LeagueInvitations;
   "league.league_members": LeagueLeagueMembers;
   "league.leagues": LeagueLeagues;
+  "league.organization_activity_logs": LeagueOrganizationActivityLogs;
   "league.organization_invitations": LeagueOrganizationInvitations;
+  "league.organization_members": LeagueOrganizationMembers;
   "league.organization_players": LeagueOrganizationPlayers;
+  "league.organization_staff_invitations": LeagueOrganizationStaffInvitations;
   "league.organizations": LeagueOrganizations;
   "league.player_game_stats": LeaguePlayerGameStats;
   "league.players": LeaguePlayers;
+  "league.publication_consents": LeaguePublicationConsents;
+  "league.roster_imports": LeagueRosterImports;
   "league.rosters": LeagueRosters;
   "league.season_teams": LeagueSeasonTeams;
   "league.seasons": LeagueSeasons;

@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,10 @@ const isolated =
     async sendOwnership(to: string, _name: string, token: string) {
       if (!fail) tokens.set(to, token);
       return !fail;
+    },
+    async sendStaff(to: string, _name: string, token: string) {
+      tokens.set(to, token);
+      return true;
     },
     async sendInvitation(to: string, _name: string, _by: string, token: string) {
       tokens.set(to, token);
@@ -160,7 +165,7 @@ const isolated =
     expect(raced.map((r) => r.status).sort()).toEqual([201, 409]);
     const id = raced.find((r) => r.status === 201)!.body.organizationId;
     const signIn = async (to: string) =>
-      'Bearer ' + (await api().post('/auth/login').send({ email: to, password }).expect(200)).body.accessToken;
+      'Bearer ' + (await loginForLeague(app.getHttpServer(), { email: to, password })).body.accessToken;
     const auth = await signIn(owner);
     await get('/admin/users', auth).expect(401);
     await post('/league/organizations', { name: 'Unauthorized' }, auth).expect(403);
@@ -202,6 +207,14 @@ const isolated =
     await register(next).expect(201);
     await get(org, auth).expect(404);
     const successor = await signIn(next);
+    await post(org + '/staff/invitations', { email: owner }, successor).expect(201);
+    await post('/invitations/accept', { token: tokens.get(owner) }, auth).expect(201);
+    const access = (await get(manage + '/access').expect(200)).body;
+    expect(access.administrators).toEqual([expect.objectContaining({ email: owner })]);
+    const userId = access.administrators[0].userId;
+    const users = (await get('/admin/users?role=admin&search=' + encodeURIComponent(owner)).expect(200)).body;
+    expect(users.items).toEqual([expect.objectContaining({ id: userId, administratorCount: 1, organizationCount: 0 })]);
+    expect((await get('/admin/users/' + userId).expect(200)).body.administrations).toEqual([expect.objectContaining({ id })]);
     await get(org, successor).expect(200);
     await post('/admin/invitations', { ...invite, organizationName: 'Another', email: next }).expect(201);
     await post('/invitations/accept', { token: tokens.get(next) }, successor).expect(201);

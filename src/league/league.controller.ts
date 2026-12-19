@@ -14,7 +14,7 @@ import { PlayoffOptionsDto, PlayoffSaveDto, ScheduleAvailabilityRequestDto, Sche
 @UseInterceptors(PublicRevalidationInterceptor)
 export class LeagueController {
   constructor(private readonly auth: AuthService, private readonly league: LeagueService, private readonly schedule: ScheduleService, private readonly setup: OrganizationSetupService) {}
-  private async user(header?: string) { return (await this.auth.me(header)).user.id; }
+  private async user(header?: string) { return this.auth.leagueUserId(header); }
   @Get('organizations') async organizations(@Headers('authorization') h: string | undefined, @Query() filters: ArchivedFilterDto) { return this.league.organizations(await this.user(h), filters.archived === 'true'); }
   @Post('organizations') async createOrganization(@Headers('authorization') h: string, @Body() dto: NameDto) { return this.league.createOrganization(await this.user(h), dto); }
   @Get('organizations/:id') async organization(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.league.getOrganization(await this.user(h), id); }

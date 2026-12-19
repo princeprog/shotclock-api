@@ -5,9 +5,9 @@ import { Client } from 'pg';
 import { Observable, Subject, concatMap } from 'rxjs';
 import { DatabaseService } from '../database/database.service';
 import { databaseSsl } from '../database/database-ssl';
-import { liveSnapshot } from '../league/live-snapshot';
+import { gameVisibility, spectatorViews } from './player-publication';
 
-type Snapshot = Awaited<ReturnType<typeof liveSnapshot>>;
+type Views = Awaited<ReturnType<typeof spectatorViews>>;
 const TOTAL_STREAMS = 2000;
 const HEARTBEAT_MS = 5_000;
 // How often viewers' games are checked for a silent clock operator or a missed notification.
@@ -23,7 +23,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
   private client?: Client;
   private stopped = false;
   private retryMs = 1000;
-  private readonly games = new Map<string, Subject<Snapshot>>();
+  private readonly games = new Map<string, Subject<Views>>();
   private readonly pending = new Map<string, NodeJS.Timeout>();
   private readonly perClient = new Map<string, number>();
   private total = 0;
@@ -35,19 +35,23 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
     void this.listen();
     this.health=setInterval(()=>void this.checkGames(), PRESENCE_MS);
   }
-  // One query for all active games detects a missing operator or a missed PG notification.
-  private async checkGames(){
-    const games=[...this.games.keys()];
-    if(!games.length || this.stopped)return;
-    try{
-      const rows=await this.database.db.selectFrom('league.game_live_states')
-        .select(['game_id','version','timing_mode','clock_device_id','clock_seen_at','clock_running_since','timeout_since']).where('game_id','in',games).execute();
-      for(const s of rows){
-        if(!this.games.has(s.game_id))continue;
-        const signature=s.version+':'+operatorOffline(s);
-        if(this.lastState.get(s.game_id)!==signature)this.changed(s.game_id);
+  // Expiry, processing restrictions and a missed database notification do not
+  // advance the scorer's version. Check eligibility even during a quiet game.
+  private async checkGames() {
+    const games = [...this.games.keys()];
+    if (!games.length || this.stopped) return;
+    try {
+      const [rows, visibility] = await Promise.all([
+        this.database.db.selectFrom('league.game_live_states')
+          .select(['game_id', 'version', 'timing_mode', 'clock_device_id', 'clock_seen_at', 'clock_running_since', 'timeout_since'])
+          .where('game_id', 'in', games).execute(),
+        gameVisibility(this.database.db, games),
+      ]);
+      for (const s of rows) {
+        const signature = s.version + ':' + operatorOffline(s) + ':' + visibility.get(s.game_id)?.signature;
+        if (this.lastState.get(s.game_id) !== signature) this.changed(s.game_id);
       }
-    }catch{this.logger.warn('Could not verify live clock presence');}
+    } catch { this.logger.warn('Could not verify live game visibility'); }
   }
   async onModuleDestroy() {
     this.stopped = true;
@@ -86,32 +90,50 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
     if (!this.games.has(gameId) || this.pending.has(gameId)) return;
     this.pending.set(gameId, setTimeout(() => { this.pending.delete(gameId); void this.publish(gameId); }, COALESCE_MS));
   }
+  // Serialize broadcasts so an older read cannot restore withdrawn data at the same version.
+  private readonly publishing = new Set<string>();
   private async publish(gameId: string) {
     const subject = this.games.get(gameId);
     if (!subject) return;
-    try { subject.next(await liveSnapshot(this.database.db, gameId, false)); }
-    catch (error) { this.logger.warn(`Could not read live game ${gameId}: ${String(error)}`); }
+    if (this.publishing.has(gameId)) { this.changed(gameId); return; }
+    this.publishing.add(gameId);
+    try { subject.next(await spectatorViews(this.database.db, gameId)); }
+    catch { this.logger.warn('Could not read live game'); }
+    finally { this.publishing.delete(gameId); }
   }
 
   // Sends the game now and after every change, with a keep-alive, and closes a minute after the game is final.
-  stream(gameId: string, clientKey: string, clientLimit: number, verify?: () => Promise<unknown>, project?: (snapshot:Snapshot)=>unknown): Observable<MessageEvent> {
+  stream(id: string, clientKey: string, clientLimit: number, verify?: () => Promise<unknown>, project?: 'board' | ((snapshot: Views['game']) => object)): Observable<MessageEvent> {
+    // PostgreSQL emits canonical lowercase UUIDs for notifications and presence checks.
+    const gameId = id.toLowerCase();
     return new Observable<MessageEvent>((subscriber) => {
       const open = this.perClient.get(clientKey) ?? 0;
       if (this.total >= TOTAL_STREAMS || open >= clientLimit) { subscriber.error(new HttpException('Too many live connections', 429)); return; }
       this.total += 1;
       this.perClient.set(clientKey, open + 1);
       let subject = this.games.get(gameId);
-      if (!subject) { subject = new Subject<Snapshot>(); this.games.set(gameId, subject); }
+      if (!subject) { subject = new Subject<Views>(); this.games.set(gameId, subject); }
       const updates = subject;
       let closeTimer: NodeJS.Timeout | undefined;
-      const send = (snapshot: Snapshot) => {
-        this.lastState.set(gameId,snapshot.version+':'+!!snapshot.timing?.operatorOffline);
-        subscriber.next({ type: 'snapshot', data: snapshot });
-        if (snapshot.status === 'completed' && !closeTimer) closeTimer = setTimeout(() => subscriber.complete(), CLOSE_AFTER_FINAL_MS);
+      let received = false;
+      const send = ({ game, board, signature }: Views, initial = false) => {
+        if (subscriber.closed) return;
+        received = true;
+        const state = game.version + ':' + !!game.timing?.operatorOffline + ':' + signature;
+        // A new viewer's private read cannot acknowledge a change on behalf of
+        // existing viewers. Queue a fresh broadcast if that read differs.
+        const previous = this.lastState.get(gameId);
+        if (!initial || previous === undefined) this.lastState.set(gameId, state);
+        else if (previous !== state) this.changed(gameId);
+        const data = project === 'board' ? board : project ? project(game) : game;
+        subscriber.next({ type: 'snapshot', data });
+        if (game.status === 'completed' && !closeTimer) closeTimer = setTimeout(() => subscriber.complete(), CLOSE_AFTER_FINAL_MS);
       };
       const subscription = updates.subscribe(send);
       const heartbeat = setInterval(() => subscriber.next({ type: 'ping', data: String(Date.now()) }), HEARTBEAT_MS);
-      liveSnapshot(this.database.db, gameId, false).then(send, (error: unknown) => subscriber.error(error));
+      spectatorViews(this.database.db, gameId).then(views => {
+        if (!received) send(views, true);
+      }, (error: unknown) => subscriber.error(error));
       return () => {
         subscription.unsubscribe();
         clearInterval(heartbeat);
@@ -123,7 +145,7 @@ export class LiveStreamService implements OnModuleInit, OnModuleDestroy {
       };
     }).pipe(concatMap(async event=>{
       await verify?.();
-      return project && event.type==='snapshot' ? {type:'snapshot',data:project(event.data as Snapshot)} as MessageEvent : event;
+      return event;
     }));
   }
 }

@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import type { SecurityEventsService } from '../common/security-events.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
@@ -16,8 +17,8 @@ import { LeagueService } from './league.service';
 
 const time = '2026-11-10T10:00:00Z';
 const dto = { homeTeamId: 'a', awayTeamId: 'b', scheduledAt: time, venueId: 'court' };
-type TestGame = { id: string; season_id: string; division_id: string; status: string; schedule_id: string | null; home_season_team_id: string; away_season_team_id: string; scheduled_at: Date; venue_id: string | null; duration_minutes: number | null };
-const game = (overrides: Partial<TestGame> = {}): TestGame => ({ id: 'game', season_id: 'season', division_id: 'division', status: 'scheduled', schedule_id: null, home_season_team_id: 'a', away_season_team_id: 'b', scheduled_at: new Date(time), venue_id: 'court', duration_minutes: 60, ...overrides });
+type TestGame = { stage: string; id: string; season_id: string; division_id: string; status: string; schedule_id: string | null; home_season_team_id: string; away_season_team_id: string; scheduled_at: Date; venue_id: string | null; duration_minutes: number | null };
+const game = (overrides: Partial<TestGame> = {}): TestGame => ({ stage: 'preliminary', id: 'game', season_id: 'season', division_id: 'division', status: 'scheduled', schedule_id: null, home_season_team_id: 'a', away_season_team_id: 'b', scheduled_at: new Date(time), venue_id: 'court', duration_minutes: 60, ...overrides });
 
 function setup() {
   const state = { current: game(), others: [] as ReturnType<typeof game>[], owner: true, queries: [] as { text: string; values: readonly unknown[] }[], history: [] as Record<string, unknown>[], failHistory: false };
@@ -30,6 +31,8 @@ function setup() {
       else if (text.includes('from "league"."venues"')) rows = [{ id: 'court' }];
       else if (text.includes('from "league"."game_schedule_changes"')) rows = state.history;
       else if (text.includes('from "league"."games" as "g"')) rows = state.others;
+      else if (text.includes('from "league"."games"') && text.includes('"stage" !=')) rows = state.others.filter((game) => game.stage !== 'preliminary');
+      else if (text.includes('from "league"."games"') && text.includes('"stage" in')) rows = state.others.filter((game) => values.includes(game.stage));
       else if (text.includes('from "league"."games"')) rows = [state.current];
       else if (text.startsWith('update "league"."games"')) {
         const changes: Record<string, unknown> = {};
@@ -172,7 +175,7 @@ databaseTests('game rescheduling against disposable PostgreSQL', () => {
       const email = `${randomUUID()}@example.test`; const password = 'correct-horse-battery-123';
       await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
       await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-      return `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+      return `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}`;
     }
     const owner = await login(); const other = await login();
     const post = (url: string, body: object) => request(app.getHttpServer()).post(`/league${url}`).set('Authorization', owner).send(body);

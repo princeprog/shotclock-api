@@ -15,7 +15,7 @@ import { LiveService } from './live.service';
 @UseInterceptors(PublicRevalidationInterceptor)
 export class LiveController {
   constructor(private readonly venue:VenueService,private readonly streams:LiveStreamService,private readonly auth: AuthService, private readonly live: LiveService) {}
-  private async user(header?: string) { return (await this.auth.me(header)).user.id; }
+  private async user(header?: string) { return this.auth.leagueUserId(header); }
   @Get() async get(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.live.get(await this.user(h), id); }
   @Sse('stream') stream(@Headers('authorization') h:string,@Param('id',ParseUUIDPipe) id:string){
     const check=async()=>this.live.authorize(await this.user(h),id);

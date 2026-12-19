@@ -6,6 +6,7 @@ import type { Activity, Invites, Orgs, Page, Users } from './admin.dto';
 
 const orgStatus = sql<string>`case when o.archived_at is not null then 'archived' when o.suspended_at is not null then 'suspended' else 'active' end`;
 const orgCount = sql<number>`(select count(*)::int from league.organizations where owner_user_id=u.id)`;
+const adminCount = sql<number>`(select count(*)::int from league.organization_members where user_id=u.id and role='admin')`;
 const scoreCount = sql<number>`(select count(*)::int from league.league_members where user_id=u.id)`;
 export const inviteFields = [
   'id',
@@ -131,7 +132,7 @@ export class DirectoryService {
     return { items };
   }
   async access(id: string) {
-    const [org, transfer, scorekeepers] = await Promise.all([
+    const [org, transfer, scorekeepers, administrators] = await Promise.all([
       this.organization(id),
       this.db
         .selectFrom('league.organization_invitations')
@@ -149,8 +150,17 @@ export class DirectoryService {
         .orderBy('l.name')
         .orderBy('u.email')
         .execute(),
+      this.db
+        .selectFrom('league.organization_members as m')
+        .innerJoin('auth.users as u', 'u.id', 'm.user_id')
+        .where('m.organization_id', '=', id)
+        .where('m.role', '=', 'admin')
+        .select(['u.id as userId', 'u.email', 'u.name'])
+        .orderBy('u.email')
+        .execute(),
     ]);
     return {
+      administrators,
       owner: { id: org.ownerId, name: org.ownerName, email: org.ownerEmail },
       transfer: transfer ?? null,
       scorekeepers,
@@ -166,6 +176,7 @@ export class DirectoryService {
         'u.email_verified as emailVerified',
         'u.created_at as createdAt',
         orgCount.as('organizationCount'),
+        adminCount.as('administratorCount'),
         scoreCount.as('scorekeeperCount'),
       ]);
   }
@@ -173,12 +184,12 @@ export class DirectoryService {
     let query = this.people();
     if (q.search)
       query = query.where((eb) => eb.or([eb('u.email', 'ilike', search(q)), eb('u.name', 'ilike', search(q))]));
-    if (q.role) query = query.where(q.role === 'owner' ? orgCount : scoreCount, '>', 0);
+    if (q.role) query = query.where(q.role === 'owner' ? orgCount : q.role === 'admin' ? adminCount : scoreCount, '>', 0);
     if (q.verified) query = query.where('u.email_verified', '=', q.verified === 'true');
     return paginate(query.orderBy('u.created_at', 'desc').orderBy('u.id'), q);
   }
   async user(id: string) {
-    const [user, organizations, leagues] = await Promise.all([
+    const [user, organizations, leagues, administrations] = await Promise.all([
       this.people().where('u.id', '=', id).executeTakeFirst(),
       this.db
         .selectFrom('league.organizations')
@@ -194,9 +205,17 @@ export class DirectoryService {
         .select(['l.id', 'l.name', 'o.name as organizationName'])
         .orderBy('l.name')
         .execute(),
+      this.db
+        .selectFrom('league.organization_members as m')
+        .innerJoin('league.organizations as o', 'o.id', 'm.organization_id')
+        .where('m.user_id', '=', id)
+        .where('m.role', '=', 'admin')
+        .select(['o.id', 'o.name'])
+        .orderBy('o.name')
+        .execute(),
     ]);
     if (!user) throw new NotFoundException();
-    return { ...user, organizations, leagues };
+    return { ...user, organizations, leagues, administrations };
   }
   invitations(q: Invites) {
     let query = this.db.selectFrom('league.organization_invitations').select(inviteFields);

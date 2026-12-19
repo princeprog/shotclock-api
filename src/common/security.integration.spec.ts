@@ -1,6 +1,8 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { createHash, randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import request from 'supertest';
 import { AppModule } from '../app.module';
 import { AuthMailer } from '../auth/auth-mailer.service';
@@ -36,7 +38,7 @@ databaseTests('security events and rate limits', () => {
     const email = `${randomUUID()}@example.test`;
     await request(server()).post('/auth/register').send({ email, password }).expect(200);
     await request(server()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email && e.purpose === 'verify')!.token }).expect(200);
-    const body = (await request(server()).post('/auth/login').send({ email, password }).expect(200)).body;
+    const body = (await loginForLeague(server(), { email, password })).body;
     return { email, id: body.user.id as string, auth: `Bearer ${body.accessToken}` };
   }
 
@@ -63,15 +65,40 @@ databaseTests('security events and rate limits', () => {
   it('limits current-password checks per account', async () => {
     const { auth } = await signIn();
     for (let attempt = 0; attempt < 10; attempt++) await request(server()).post('/auth/change-password').set('Authorization', auth).send({ currentPassword: 'wrong-password-123', newPassword: 'another-long-password-1' }).expect(400);
-    await request(server()).post('/auth/change-password').set('Authorization', auth).send({ currentPassword: password, newPassword: 'another-long-password-1' }).expect(429);
+    const blocked = await request(server()).post('/auth/change-password').set('Authorization', auth).send({ currentPassword: password, newPassword: 'another-long-password-1' }).expect(429);
+    expect(Number(blocked.headers['retry-after'])).toBe(blocked.body.retryAfterSeconds);
+    expect(blocked.body.retryAfterSeconds).toBeGreaterThan(60);
   });
 
   it('limits schedule planning per user', async () => {
     const { auth } = await signIn();
     const seasonId = randomUUID();
     for (let attempt = 0; attempt < 3; attempt++) await request(server()).post(`/league/seasons/${seasonId}/schedule/estimate`).set('Authorization', auth).send({}).expect(400);
-    await request(server()).post(`/league/seasons/${seasonId}/schedule/estimate`).set('Authorization', auth).send({}).expect(429);
+    await request(server()).post(`/league/seasons/${seasonId}/schedule/estimate`).set('Authorization', auth).send({}).expect(429).expect('Retry-After', /^([1-9]|[1-5]\d|60)$/);
     await request(server()).get('/league/organizations').set('Authorization', auth).expect(200);
+  });
+
+  it('counts player and roster writes together per user and returns the remaining window', async () => {
+    const { auth, id } = await signIn();
+    const second = await signIn();
+    const key = createHash('sha256').update(`league:roster:user:${id}`).digest('hex');
+    const team = randomUUID();
+    await db.db.insertInto('auth.rate_limits').values({
+      key, count: 119, window_start: sql<Date>`now() - interval '37 seconds'`,
+    }).execute();
+    // Invalid bodies exercise the real guards without needing to build a league.
+    const add = (user: string) => request(server()).post(`/league/season-teams/${team}/roster`).set('Authorization', user).send({});
+    await request(server()).post(`/league/organizations/${randomUUID()}/players`).set('Authorization', auth).send({}).expect(400);
+    const blocked = await add(auth).expect(429);
+    const remaining = Number(blocked.headers['retry-after']);
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThanOrEqual(23);
+    expect(blocked.body).toEqual({ statusCode: 429, message: 'Too many requests', retryAfterSeconds: remaining });
+    await add(second.auth).expect(400);
+    await request(server()).post(`/league/seasons/${randomUUID()}/teams`).set('Authorization', auth).send({}).expect(400);
+    await db.db.updateTable('auth.rate_limits').set({ window_start: sql<Date>`now() - interval '60 seconds'` }).where('key', '=', key).execute();
+    await add(auth).expect(400);
+    expect(await db.db.selectFrom('auth.rate_limits').select('count').where('key', '=', key).executeTakeFirst()).toEqual({ count: 1 });
   });
 });
 

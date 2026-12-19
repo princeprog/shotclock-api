@@ -52,6 +52,8 @@ export class OrganizationsService {
           await audit(tx, 'organization_reactivated', admin, org);
           break;
         case 'archive': {
+          await tx.updateTable('league.organization_staff_invitations').set({ revoked_at: now })
+            .where('organization_id','=',id).where('accepted_at','is',null).where('revoked_at','is',null).execute();
           const cancelled = await tx
             .updateTable('league.organization_invitations')
             .set({ revoked_at: now })

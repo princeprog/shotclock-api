@@ -47,7 +47,7 @@ describe('organization access', () => {
 
   it('defaults to invite-only, keeps rename, and only allows legacy lifecycle operations when disabled', async () => {
     delete process.env.INVITE_ONLY;
-    const { league, queries } = setup((sql) => sql.includes('"league"."organizations"') ? [{ name: 'Club', suspended_at: null }]
+    const { league, queries } = setup((sql) => sql.includes('"league"."organizations"') ? [{ name: 'Club', suspended_at: null, owner_user_id: 'owner' }]
       : sql.includes('"auth"."users"') ? [{ email: 'owner@example.test' }] : []);
     await expect(league.createOrganization('owner', { name: 'Club' })).rejects.toThrow(ForbiddenException);
     await expect(league.archiveOrganization('owner', 'org', true)).rejects.toThrow(ForbiddenException);
@@ -67,7 +67,7 @@ describe('organization access', () => {
     const { league, live, schedule, scorekeepers, queries } = setup((sql) => {
       if (!sql.includes('"suspended_at"')) return [];
       if (sql.includes('league.league_members m')) return [{ ...suspended, role: 'scorekeeper' }];
-      return sql.includes('"organization_players"') ? [{ suspended_at: null }, suspended] : [suspended];
+      return sql.includes('"organization_players"') ? [{ owner_user_id: 'owner', suspended_at: null }, { owner_user_id: 'owner', ...suspended }] : [suspended];
     });
     await expect(league.getSeasonTeam('owner', 'team')).rejects.toMatchObject(denial);
     await expect(league.archiveOrganization('owner', 'org', false)).rejects.toMatchObject(denial);
@@ -95,7 +95,7 @@ describe('organization access', () => {
   });
 
   it('lists suspended organizations for owners but only active leagues for scoring', async () => {
-    const org = { id: 'org', name: 'Club', archived_at: null, ...suspended };
+    const org = { id: 'org', name: 'Club', role: 'owner', archived_at: null, ...suspended };
     const active = { id: 'league', name: 'Summer', role: 'scorekeeper', organization_name: 'Other', time_zone: 'UTC' };
     const { league, scorekeepers, queries } = setup((sql) => {
       if (sql.includes(' union ')) return [
@@ -104,7 +104,7 @@ describe('organization access', () => {
       ];
       return sql.includes('from "league"."organizations"') ? [org] : [];
     });
-    await expect(league.organizations('owner')).resolves.toEqual([org]);
+    await expect(league.organizations('owner')).resolves.toEqual([{ ...org, capabilities: { manageStaff: true, renameOrganization: true, publish: true, deletePermanently: true } }]);
     expect(queries[0]).toContain('select "id", "name", "archived_at", "suspended_at"');
     await expect(scorekeepers.scorekeeping('keeper')).resolves.toEqual({ leagues: [{ ...active, permissions: { score: true, clock: true, displays: true, reopen: false } }], games: [], suspendedCount: 1 });
   });
