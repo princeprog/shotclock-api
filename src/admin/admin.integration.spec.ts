@@ -22,6 +22,10 @@ const isolated =
       if (!fail) tokens.set(to, token);
       return !fail;
     },
+    async sendStaff(to: string, _name: string, token: string) {
+      tokens.set(to, token);
+      return true;
+    },
     async sendInvitation(to: string, _name: string, _by: string, token: string) {
       tokens.set(to, token);
     },
@@ -202,6 +206,14 @@ const isolated =
     await register(next).expect(201);
     await get(org, auth).expect(404);
     const successor = await signIn(next);
+    await post(org + '/staff/invitations', { email: owner }, successor).expect(201);
+    await post('/invitations/accept', { token: tokens.get(owner) }, auth).expect(201);
+    const access = (await get(manage + '/access').expect(200)).body;
+    expect(access.administrators).toEqual([expect.objectContaining({ email: owner })]);
+    const userId = access.administrators[0].userId;
+    const users = (await get('/admin/users?role=admin&search=' + encodeURIComponent(owner)).expect(200)).body;
+    expect(users.items).toEqual([expect.objectContaining({ id: userId, administratorCount: 1, organizationCount: 0 })]);
+    expect((await get('/admin/users/' + userId).expect(200)).body.administrations).toEqual([expect.objectContaining({ id })]);
     await get(org, successor).expect(200);
     await post('/admin/invitations', { ...invite, organizationName: 'Another', email: next }).expect(201);
     await post('/invitations/accept', { token: tokens.get(next) }, successor).expect(201);
