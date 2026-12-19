@@ -14,16 +14,16 @@ export class ConsentController {
   @Get('seasons/:id/consents')
   @Header('Cache-Control', 'private, no-store')
   async list(@Headers('authorization') header: string, @Param('id', ParseUUIDPipe) id: string) {
-    return this.consent.list((await this.auth.me(header)).user.id, id);
+    return this.consent.list(await this.auth.leagueUserId(header), id);
   }
 
   @Post('seasons/:id/consents')
   async record(@Headers('authorization') header: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RecordConsentDto) {
-    return this.consent.record((await this.auth.me(header)).user.id, id, dto);
+    return this.consent.record(await this.auth.leagueUserId(header), id, dto);
   }
 
   @Delete('consents/:id')
   async withdraw(@Headers('authorization') header: string, @Param('id', ParseUUIDPipe) id: string) {
-    return this.consent.withdraw((await this.auth.me(header)).user.id, id);
+    return this.consent.withdraw(await this.auth.leagueUserId(header), id);
   }
 }

@@ -96,8 +96,9 @@ export class StaffService {
         .where('user_id','=',recipient.id).executeTakeFirst()) throw new ConflictException('Already an administrator.');
       const values = { email, organization_id: id, invited_by: user, token_hash: digest(token),
         expires_at: new Date(Date.now() + 7 * 86400000), delivery_status: 'pending' };
-      const invite = await (existing ? tx.updateTable(invitations).set(values).where('id','=',existing.id)
-        : tx.insertInto(invitations).values(values)).returning(['id','email']).executeTakeFirstOrThrow();
+      const invite = existing
+        ? await tx.updateTable(invitations).set(values).where('id', '=', existing.id).returning(['id', 'email']).executeTakeFirstOrThrow()
+        : await tx.insertInto(invitations).values(values).returning(['id', 'email']).executeTakeFirstOrThrow();
       await logActivity(tx,id,user,existing ? 'staff.resent' : 'staff.invited',invite.id);
       return { invite, org };
     });

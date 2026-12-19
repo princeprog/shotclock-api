@@ -91,10 +91,12 @@ const isolated =
       .values({ user_id: ownerId, terms_version: versions.termsVersion, notice_version: 'previous' })
       .execute();
     expect((await get(path, owner).expect(200)).body.acceptedAt).toBeNull();
+    await get('/league/organizations', owner).expect(403);
     const body = { ...versions, acceptTerms: true, acknowledgeNotice: true };
     await post(path, owner, { ...body, termsVersion: 'old' }).expect(409);
     await post(path, owner, { ...body, acknowledgeNotice: false }).expect(400);
     const [one, two] = await Promise.all([post(path, owner, body).expect(200), post(path, owner, body).expect(200)]);
+    await get('/league/organizations', owner).expect(200);
     expect(one.body).toEqual({ ...versions, userId: ownerId, acceptedAt: expect.any(String) });
     expect(two.body).toEqual(one.body);
     expect((await get(path, stranger).expect(200)).body.acceptedAt).toBeNull();

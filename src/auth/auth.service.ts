@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { versions } from '../privacy/privacy.dto';
+import { BadRequestException, ForbiddenException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as argon2 from 'argon2';
@@ -145,21 +146,33 @@ export class AuthService {
     }
   }
 
-  private async current(authorization?: string) {
+  private async current(authorization?: string, leagueAccess = false) {
     const claims = await this.claims(authorization);
     const now = new Date();
     const user = await this.database.db.selectFrom('auth.users as u')
       .innerJoin('auth.sessions as s', 's.user_id', 'u.id')
-      .selectAll('u').where('u.id', '=', claims.sub).where('s.id', '=', claims.sid)
+      .selectAll('u')
+      .$if(leagueAccess, (query) => query.select((eb) => eb.exists(
+        eb.selectFrom('auth.legal_acceptances as a').select('a.user_id')
+          .whereRef('a.user_id', '=', 'u.id')
+          .where('a.terms_version', '=', versions.termsVersion)
+          .where('a.notice_version', '=', versions.noticeVersion),
+      ).as('accepted')))
+      .where('u.id', '=', claims.sub).where('s.id', '=', claims.sid)
       .where('s.revoked_at', 'is', null).where('s.idle_expires_at', '>', now)
       .where('s.absolute_expires_at', '>', now).executeTakeFirst();
     if (!user) throw new UnauthorizedException();
+    if (leagueAccess && !user.accepted) throw new ForbiddenException('Review the current terms and privacy notice to continue.');
     return { claims, user };
   }
 
   // Verifies only the access token signature and expiry, for cheap per-user keys such as rate limits.
   async accessTokenUser(authorization?: string): Promise<string | null> {
     try { return (await this.claims(authorization)).sub; } catch { return null; }
+  }
+
+  async leagueUserId(authorization?: string) {
+    return (await this.current(authorization, true)).user.id;
   }
 
   async me(authorization?: string) {

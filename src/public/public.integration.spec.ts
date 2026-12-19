@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ databaseTests('public website API against isolated PostgreSQL', () => {
     const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password, name: 'Owner Person' }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-    return { email, auth: `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}` };
+    return { email, auth: `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}` };
   }
   const pub = (url: string) => request(app.getHttpServer()).get(`/public${url}`);
 

@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -164,7 +165,7 @@ const isolated =
     expect(raced.map((r) => r.status).sort()).toEqual([201, 409]);
     const id = raced.find((r) => r.status === 201)!.body.organizationId;
     const signIn = async (to: string) =>
-      'Bearer ' + (await api().post('/auth/login').send({ email: to, password }).expect(200)).body.accessToken;
+      'Bearer ' + (await loginForLeague(app.getHttpServer(), { email: to, password })).body.accessToken;
     const auth = await signIn(owner);
     await get('/admin/users', auth).expect(401);
     await post('/league/organizations', { name: 'Unauthorized' }, auth).expect(403);

@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { createHash, randomUUID } from 'node:crypto';
@@ -37,7 +38,7 @@ databaseTests('security events and rate limits', () => {
     const email = `${randomUUID()}@example.test`;
     await request(server()).post('/auth/register').send({ email, password }).expect(200);
     await request(server()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email && e.purpose === 'verify')!.token }).expect(200);
-    const body = (await request(server()).post('/auth/login').send({ email, password }).expect(200)).body;
+    const body = (await loginForLeague(server(), { email, password })).body;
     return { email, id: body.user.id as string, auth: `Bearer ${body.accessToken}` };
   }
 

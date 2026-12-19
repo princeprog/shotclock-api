@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -42,7 +43,7 @@ databaseTests('participation and audited corrections', () => {
       const email = `${randomUUID()}@example.test`, password = 'correct-horse-battery-123';
       await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
       await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-      return `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+      return `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}`;
     };
     auth = await account(); outsider = await account();
     const org = (await post('/league/organizations', { name: 'Statistics tests' }).expect(201)).body.id;

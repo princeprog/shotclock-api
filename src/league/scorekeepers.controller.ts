@@ -8,7 +8,7 @@ import { ScorekeepersService } from './scorekeepers.service';
 @UseGuards(LeagueRateLimitGuard)
 export class ScorekeepersController {
   constructor(private readonly auth: AuthService, private readonly scorekeepers: ScorekeepersService) {}
-  private async user(header?: string) { return (await this.auth.me(header)).user.id; }
+  private async user(header?: string) { return this.auth.leagueUserId(header); }
   @Get('leagues/:id/scorekeepers') async list(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.scorekeepers.list(await this.user(h), id); }
   @Post('leagues/:id/invitations') async invite(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: InvitationDto) { return this.scorekeepers.invite(await this.user(h), id, dto.email, dto.role); }
   @Delete('invitations/:id') async revoke(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) { return this.scorekeepers.revoke(await this.user(h), id); }

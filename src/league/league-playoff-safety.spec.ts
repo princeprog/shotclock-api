@@ -113,6 +113,7 @@ function setup() {
             const expected = condition(key);
             if (expected !== undefined && game[key] !== expected) return false;
           }
+          if (text.includes('"stage" !=') && values.includes(game.stage)) return false;
           if (text.includes('"stage" in')) {
             const stages = values.filter((value) => ['preliminary', 'quarterfinal', 'semifinal', 'final', 'third_place'].includes(String(value)));
             if (!stages.includes(game.stage)) return false;

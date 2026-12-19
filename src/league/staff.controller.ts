@@ -17,7 +17,7 @@ class ActivityQuery {
 @UseGuards(LeagueRateLimitGuard)
 export class StaffController {
   constructor(private auth: AuthService, private staff: StaffService) {}
-  private async user(header: string) { return (await this.auth.me(header)).user.id; }
+  private async user(header: string) { return this.auth.leagueUserId(header); }
 
   @Get('staff')
   async list(@Headers('authorization') h: string, @Param('id', ParseUUIDPipe) id: string) {
