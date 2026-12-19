@@ -36,11 +36,13 @@ databaseTests('publication consent against disposable PostgreSQL', () => {
     await expect(service.list(other, season.id)).rejects.toMatchObject({ status: 404 });
     await expect(service.record(other, season.id, data)).rejects.toMatchObject({ status: 404 });
     await expect(service.record(admin, season.id, { ...data, authority: 'adult' })).rejects.toMatchObject({ status: 400 });
-    expect((await service.list(owner, season.id)).players).toMatchObject([{ consentId: null }]);
+    expect((await service.list(owner, season.id)).players).toMatchObject([{ consentId: null, allowDownloads: false }]);
     const grant = await service.record(admin, season.id, data);
-    await expect(service.record(admin, season.id, data)).rejects.toMatchObject({ status: 409 });
+    expect(grant.allowDownloads).toBe(false);
+    const withReports = { ...data, allowDownloads: true, evidenceReference: 'TEST-002' };
+    await expect(service.record(admin, season.id, withReports)).rejects.toMatchObject({ status: 409 });
     expect((await service.list(owner, season.id)).players).toMatchObject([{
-      consentId: grant.id, approvedFields: data.approvedFields, authority: 'guardian', consentDate: data.consentDate,
+      consentId: grant.id, approvedFields: data.approvedFields, authority: 'guardian', consentDate: data.consentDate, allowDownloads: false,
     }]);
     await expect(service.withdraw(other, grant.id)).rejects.toMatchObject({ status: 404 });
     await service.withdraw(owner, grant.id);
@@ -51,13 +53,19 @@ databaseTests('publication consent against disposable PostgreSQL', () => {
       { actor_id: admin, action: 'consent.recorded', record_id: player.id },
       { actor_id: owner, action: 'consent.withdrawn', record_id: player.id },
     ]);
-    const expired = await service.record(admin, season.id, data);
+    const expired = await service.record(admin, season.id, withReports);
+    expect(expired.allowDownloads).toBe(true);
+    expect((await service.list(owner, season.id)).players[0].allowDownloads).toBe(true);
     await db.updateTable('league.publication_consents').set({
       recorded_at: new Date(Date.now() - 90_000), expires_at: new Date(Date.now() - 30_000),
     }).where('id', '=', expired.id).execute();
-    const renewed = await service.record(owner, season.id, data);
-    expect((await service.list(admin, season.id)).players[0].consentId).toBe(renewed.id);
+    expect((await service.list(owner, season.id)).players[0].allowDownloads).toBe(false);
+    const renewed = await service.record(owner, season.id, { ...withReports, evidenceReference: 'TEST-003' });
+    expect((await service.list(admin, season.id)).players[0]).toMatchObject({ consentId: renewed.id, allowDownloads: true });
     await service.withdraw(owner, renewed.id);
+    expect((await service.list(admin, season.id)).players[0].allowDownloads).toBe(false);
+    expect(await db.selectFrom('league.publication_consents').select('allow_downloads')
+      .where('id', '=', grant.id).executeTakeFirstOrThrow()).toEqual({ allow_downloads: false });
     await db.updateTable('league.organization_players').set({ processing_restricted_at: new Date() }).where('player_id', '=', player.id).execute();
     expect((await service.list(admin, season.id)).players).toEqual([]);
     await expect(service.record(owner, season.id, data)).rejects.toMatchObject({ status: 404 });

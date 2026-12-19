@@ -1,7 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import { Equals, IsIn, IsInt, IsString, IsUUID, Length, Max, Min, ValidateIf } from 'class-validator';
 
-export const versions = { termsVersion: '2026-12-19-draft.1', noticeVersion: '2026-12-19-draft.1' } as const;
+export const versions = { termsVersion: '2026-12-19-draft.2', noticeVersion: '2026-12-19-draft.2' } as const;
 const statuses = ['pending_verification', 'verified', 'restricted', 'resolved', 'declined'] as const;
 const kinds = ['access', 'rectification', 'withdrawal', 'deletion'] as const;
 const actions = ['verify', 'restrict', 'resolve', 'decline', 'anonymize'] as const;

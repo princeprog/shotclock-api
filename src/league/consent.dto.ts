@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Transform } from 'class-transformer';
-import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsDateString, IsIn, IsString, IsUUID, Matches } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsDateString, IsIn, IsString, IsUUID, Matches, ValidateIf } from 'class-validator';
 
 const fields = ['name', 'jersey', 'stats', 'plays'] as const;
 
@@ -8,6 +8,8 @@ export class RecordConsentDto {
   @IsUUID() playerId!: string;
   @IsArray() @ArrayNotEmpty() @ArrayUnique() @ArrayMaxSize(fields.length)
   @IsIn(fields, { each: true }) approvedFields!: (typeof fields)[number][];
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsBoolean() allowDownloads?: boolean;
   @IsDateString({ strict: true }) @Matches(/^(?!0000)\d{4}-\d{2}-\d{2}$/)
   consentDate!: string;
   @IsIn(['adult', 'guardian']) authority!: 'adult' | 'guardian';
@@ -30,6 +32,9 @@ export function validateConsent(dto: RecordConsentDto, birth: string | null, tod
     - Number(dto.consentDate.slice(5) < birth.slice(5)) >= 18;
   if (!adult && dto.authority !== 'guardian') {
     throw new BadRequestException('Guardian consent is required for minors or an unverified age.');
+  }
+  if (dto.allowDownloads && !(dto.approvedFields.includes('name') && dto.approvedFields.includes('stats'))) {
+    throw new BadRequestException('Shareable reports require permission for player name and game statistics.');
   }
   if (!(Date.parse(dto.expiresAt) > now)) throw new BadRequestException('Choose an expiry in the future.');
 }

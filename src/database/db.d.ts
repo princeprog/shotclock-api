@@ -456,6 +456,7 @@ export interface LeaguePlayers {
 }
 
 export interface LeaguePublicationConsents {
+  allow_downloads: Generated<boolean>;
   approved_fields: string[];
   authority: string;
   consent_date: Timestamp;
@@ -471,6 +472,17 @@ export interface LeaguePublicationConsents {
   superseded_at: Timestamp | null;
   withdrawn_at: Timestamp | null;
   withdrawn_by: string | null;
+}
+
+export interface LeagueRosterImports {
+  actor_id: string | null;
+  created: number;
+  created_at: Generated<Timestamp>;
+  fingerprint: string;
+  id: string;
+  reused: number;
+  season_id: string;
+  skipped: number;
 }
 
 export interface LeagueRosters {
@@ -585,6 +597,7 @@ export interface DB {
   "league.player_game_stats": LeaguePlayerGameStats;
   "league.players": LeaguePlayers;
   "league.publication_consents": LeaguePublicationConsents;
+  "league.roster_imports": LeagueRosterImports;
   "league.rosters": LeagueRosters;
   "league.season_teams": LeagueSeasonTeams;
   "league.seasons": LeagueSeasons;

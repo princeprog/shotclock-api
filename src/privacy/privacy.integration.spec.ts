@@ -88,11 +88,12 @@ const isolated =
     await get(path, admin).expect(401);
     await db
       .insertInto('auth.legal_acceptances')
-      .values({ user_id: ownerId, terms_version: versions.termsVersion, notice_version: 'previous' })
+      .values({ user_id: ownerId, terms_version: '2026-12-19-draft.1', notice_version: '2026-12-19-draft.1' })
       .execute();
     expect((await get(path, owner).expect(200)).body.acceptedAt).toBeNull();
     await get('/league/organizations', owner).expect(403);
     const body = { ...versions, acceptTerms: true, acknowledgeNotice: true };
+    await post(path, owner, { ...body, noticeVersion: '2026-12-19-draft.1' }).expect(409);
     await post(path, owner, { ...body, termsVersion: 'old' }).expect(409);
     await post(path, owner, { ...body, acknowledgeNotice: false }).expect(400);
     const [one, two] = await Promise.all([post(path, owner, body).expect(200), post(path, owner, body).expect(200)]);

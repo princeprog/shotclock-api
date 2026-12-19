@@ -42,13 +42,14 @@ export class ConsentService {
         .innerJoin('league.season_teams as st', 'st.id', 'r.season_team_id')
         .innerJoin('league.teams as t', 't.id', 'st.team_id')
         .leftJoinLateral((eb) => eb.selectFrom('league.publication_consents as c')
-          .select(['c.id', 'c.approved_fields', 'c.authority', 'c.consent_date', 'c.expires_at', 'c.withdrawn_at', 'c.evidence_reference'])
+          .select(['c.id', 'c.approved_fields', 'c.allow_downloads', 'c.authority', 'c.consent_date', 'c.expires_at', 'c.withdrawn_at', 'c.evidence_reference'])
           .whereRef('c.season_id', '=', 'r.season_id').whereRef('c.player_id', '=', 'r.player_id')
           .where('c.superseded_at', 'is', null)
           .orderBy('c.recorded_at', 'desc').orderBy('c.id').limit(1).as('latest'), join => join.onTrue())
         .where('op.organization_id', '=', season.organizationId).where('op.processing_restricted_at', 'is', null)
         .where('r.season_id', '=', seasonId)
         .select(['p.id as playerId', 't.name as team', 'latest.id as consentId', 'latest.approved_fields as approvedFields',
+          sql<boolean>`latest.allow_downloads is true and latest.withdrawn_at is null and latest.expires_at > now()`.as('allowDownloads'),
           'latest.authority', 'latest.evidence_reference as evidenceReference', 'latest.expires_at as expiresAt',
           'latest.withdrawn_at as withdrawnAt', sql<string | null>`latest.consent_date::text`.as('consentDate'),
           sql<string>`p.first_name || ' ' || p.last_name`.as('name'),
@@ -82,9 +83,10 @@ export class ConsentService {
       }
       const grant = await tx.insertInto('league.publication_consents').values({
         organization_id: organizationId, league_id: leagueId, season_id: seasonId, player_id: dto.playerId,
-        approved_fields: dto.approvedFields, authority: dto.authority, evidence_reference: dto.evidenceReference,
+        approved_fields: dto.approvedFields, allow_downloads: dto.allowDownloads === true,
+        authority: dto.authority, evidence_reference: dto.evidenceReference,
         recorded_by: user, consent_date: dto.consentDate, expires_at: new Date(dto.expiresAt),
-      }).returning('id').executeTakeFirstOrThrow();
+      }).returning(['id', 'allow_downloads as allowDownloads']).executeTakeFirstOrThrow();
       await logActivity(tx, organizationId, user, 'consent.recorded', dto.playerId);
       await notifyGames(tx, seasonId, dto.playerId);
       return grant;

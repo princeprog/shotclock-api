@@ -16,12 +16,26 @@ describe('publication consent', () => {
     const parse = (changes: object) => validate(plainToInstance(RecordConsentDto, { ...record, ...changes }),
       { whitelist: true, forbidNonWhitelisted: true });
     expect(await parse({})).toHaveLength(0);
+    expect(await parse({ allowDownloads: true })).toHaveLength(0);
+    expect(await parse({ allowDownloads: false })).toHaveLength(0);
     for (const change of [
+      { allowDownloads: 'false' }, { allowDownloads: 'true' }, { allowDownloads: 1 }, { allowDownloads: null },
       { approvedFields: [] }, { approvedFields: ['name', 'name'] }, { approvedFields: ['birth'] },
       { authority: 'coach' }, { consentDate: '2026-02-30' }, { consentDate: record.expiresAt },
       { expiresAt: today }, { evidenceReference: ' ' }, { evidenceReference: 'https://private.example' },
       { attachment: 'data:' }, { recordedBy: randomUUID() },
     ]) expect((await parse(change)).length).toBeGreaterThan(0);
+  });
+
+  it('requires name and statistics for downloadable reports while preserving field-only choices', () => {
+    const validateGrant = (changes: Partial<RecordConsentDto>) =>
+      validateConsent({ ...record, ...changes }, '1990-01-01', today, now);
+    expect(() => validateGrant({ allowDownloads: true })).not.toThrow();
+    expect(() => validateGrant({ approvedFields: ['name'] })).not.toThrow();
+    for (const approvedFields of [['stats'], ['name', 'jersey'], ['plays']] as RecordConsentDto['approvedFields'][]) {
+      expect(() => validateGrant({ approvedFields, allowDownloads: true })).toThrow(/name and game statistics/);
+    }
+    expect(() => validateConsent({ ...record, allowDownloads: true }, null, today, now)).toThrow(/Guardian/);
   });
 
   it('checks age on the date signed, including unknown dates and the eighteenth birthday', () => {
