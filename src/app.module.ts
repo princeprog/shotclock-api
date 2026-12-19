@@ -1,3 +1,4 @@
+import { RosterImportController } from './league/roster-import.controller';
 import { ConsentModule } from './league/consent.module';
 import { ConsentController } from './league/consent.controller';
 import { PrivacyModule } from './privacy/privacy.module';
@@ -32,5 +33,5 @@ import { RequestScopeMiddleware } from './common/request-scope';
   providers: [AppService],
 })
 export class AppModule implements NestModule {
-  configure(consumer: MiddlewareConsumer) { consumer.apply(RequestScopeMiddleware).forRoutes(AppController, AuthController, LeagueController, LiveController, ScorekeepersController, StaffController, ConsentController, PrivacyController, PublicController); }
+  configure(consumer: MiddlewareConsumer) { consumer.apply(RequestScopeMiddleware).forRoutes(AppController, AuthController, RosterImportController, LeagueController, LiveController, ScorekeepersController, StaffController, ConsentController, PrivacyController, PublicController); }
 }

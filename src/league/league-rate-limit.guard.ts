@@ -5,7 +5,7 @@ import { AuthService } from '../auth/auth.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { clientIp, trustedGateway, type TrustedGateway } from '../common/client-ip';
 
-export type LeagueLimits = { read: number; write: number; roster: number; schedule: number; live: number; anonymous: number };
+export type LeagueLimits = { read: number; write: number; roster: number; imports: number; schedule: number; live: number; anonymous: number };
 const WINDOW_SECONDS = 60;
 // Schedule planning and saving can do heavy work, so they get the tightest budget.
 const SCHEDULE_ROUTE = /\/(schedule|playoffs)(\/(preview|estimate|suggest|validate|calendar))?$/;
@@ -19,6 +19,7 @@ export function leagueBucket(method: string, path: string, authenticated: boolea
   if (LIVE_ROUTE.test(path)) return ['live', limits.live];
   if (method !== 'GET' && SCHEDULE_ROUTE.test(path)) return ['schedule', limits.schedule];
   if (method === 'GET' || method === 'HEAD') return ['read', limits.read];
+  if (/^\/league\/seasons\/[^/]+\/roster-imports(\/preview)?\/?$/i.test(path)) return ['imports', limits.imports];
   if (ROSTER_ROUTE.test(path)) return ['roster', limits.roster];
   return ['write', limits.write];
 }
@@ -39,6 +40,7 @@ export class LeagueRateLimitGuard implements CanActivate {
     this.limits = {
       read: positive(config, 'LEAGUE_RATE_LIMIT_READ', 300),
       write: positive(config, 'LEAGUE_RATE_LIMIT_WRITE', 60),
+      imports: positive(config, 'LEAGUE_RATE_LIMIT_IMPORTS', 15),
       roster: positive(config, 'LEAGUE_RATE_LIMIT_ROSTER', 120),
       schedule: positive(config, 'LEAGUE_RATE_LIMIT_SCHEDULE', 20),
       live: positive(config, 'LEAGUE_RATE_LIMIT_LIVE', 600),
