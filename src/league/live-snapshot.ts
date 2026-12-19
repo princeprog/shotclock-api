@@ -43,7 +43,7 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
         points: own.reduce((sum, event) => sum + (event.points ?? 0), 0), rebounds: count('rebound'), assists: count('assist'), steals: count('steal'), blocks: count('block'), turnovers: count('turnover'), fouls: count('foul') };
     });
     return { seasonTeamId: teamId, name, score: teamEvents.reduce((sum, event) => sum + (event.points ?? 0), 0),
-      teamFouls: teamEvents.filter((event) => event.kind === 'foul' && event.period === period).length,
+      teamFouls: teamEvents.filter((event) => event.kind === 'foul' && event.period >= Math.min(period, format.period_count) && event.period <= period).length,
       timeouts: teamEvents.filter((event) => event.kind === 'timeout').length, players };
   };
   const home = side(game.home_season_team_id, game.home_name);

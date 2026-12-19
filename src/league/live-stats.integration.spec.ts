@@ -61,6 +61,18 @@ databaseTests('participation and audited corrections', () => {
   });
   afterAll(async () => { await app?.close(); });
 
+  it('carries the last regulation period and every overtime into the team foul total', async () => {
+    const foul = event({ kind: 'foul', points: undefined });
+    await post(`${path}/events`, { deviceId: device, events: [foul] }).expect(201);
+    const first = await post(`${path}/period`, { deviceId: device }).expect(201);
+    expect(first.body.home.teamFouls).toBe(1);
+    await post(`${path}/events`, { deviceId: device, events: [event({ kind: 'foul', points: undefined, period: 2 })] }).expect(201);
+    const second = await post(`${path}/period`, { deviceId: device }).expect(201);
+    expect(second.body.home.teamFouls).toBe(2);
+    const undo = await post(`${path}/events/${foul.id}/void`, { deviceId: device }).expect(201);
+    expect(undo.body.home.teamFouls).toBe(1);
+  });
+
   it('saves zero-stat appearances and excludes DNP, without inventing participation for unmarked players', async () => {
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][1], status: 'played' }).expect(201);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][2], status: 'dnp' }).expect(201);
