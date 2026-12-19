@@ -12,6 +12,7 @@ import { bracketOrder, bracketSlot, labelPending, parseBracketSlot, parseSavedSl
 
 type Database = Kysely<DB> | Transaction<DB>;
 type DivisionContext = Awaited<ReturnType<ScheduleService['context']>>;
+type DivisionFixtures = Awaited<ReturnType<ScheduleService['divisionFixtures']>>;
 type Named = { id: string; name: string };
 // A bracket game's future winner and loser, which later rounds take.
 type BracketResult = { winner: Named; loser: Named };
@@ -128,11 +129,11 @@ export class ScheduleService {
     return games.map((game) => aliases.has(key(game)) ? { ...game, aliases: aliases.get(key(game)) } : game);
   }
 
-  private sameMatches(expected: ScheduleMatch[], actual: ScheduleGame[]) {
+  private sameMatches(expected: ScheduleMatch[], actual: ScheduleMatch[], message = 'The schedule has changed; generate a new preview') {
     const key = (match: ScheduleMatch) => [match.stage, match.round, match.homeTeamId, match.awayTeamId].join(':');
     const left = expected.map(key).sort();
     const right = actual.map(key).sort();
-    if (left.length !== right.length || left.some((value, index) => value !== right[index])) throw new BadRequestException('The schedule has changed; generate a new preview');
+    if (left.length !== right.length || left.some((value, index) => value !== right[index])) throw new BadRequestException(message);
   }
 
   // A draft may still be missing games the organizer has not placed, but it cannot add or repeat fixtures.
@@ -179,23 +180,8 @@ export class ScheduleService {
 
   async status(user: string, divisionId: string) {
     const context = await this.context(user, divisionId, this.db);
-    const [schedule, games, teams] = await Promise.all([
-      this.db.selectFrom('league.division_schedules').selectAll().where('division_id', '=', divisionId).executeTakeFirst(),
-      this.db.selectFrom('league.games').select(['stage', 'status']).where('division_id', '=', divisionId).execute(),
-      this.teams(this.db, divisionId),
-    ]);
-    const prelim = games.filter((game) => game.stage === 'preliminary');
-    const count = (stage: string) => games.filter((game) => game.stage === stage).length;
-    // The next bracket round to schedule: the first round, or the rounds after saved quarterfinals or semifinals.
-    let playoffStage: 'quarterfinal' | 'semifinal' | 'final' | null = null;
-    if (schedule && teams.length >= 4 && prelim.length && !count('final') && !count('third_place')) {
-      if (!count('quarterfinal') && !count('semifinal')) playoffStage = this.playoffSize(teams.length, schedule.playoff_teams) === 8 ? 'quarterfinal' : 'semifinal';
-      else if (count('semifinal') === 2) playoffStage = 'final';
-      else if (count('quarterfinal') === 4 && !count('semifinal')) playoffStage = 'semifinal';
-    }
-    return { hasSchedule: !!schedule, canGeneratePreliminary: context.status !== 'completed' && !schedule && !prelim.length,
-      playoffStage: context.status === 'completed' ? null : playoffStage, playoffs: !!schedule?.playoffs, thirdPlace: !!schedule?.third_place,
-      playoffTeams: schedule?.playoff_teams ?? null };
+    const { playoff: _playoff, teams: _teams, ...status } = await this.divisionPlan(this.db, context);
+    return status;
   }
 
   private async seasonContext(user: string, seasonId: string, db: Database, lock = false) {
@@ -210,33 +196,51 @@ export class ScheduleService {
     return season;
   }
 
+  private async divisionFixtures(db: Database, divisionId: string) {
+    const [teams, schedule, games] = await Promise.all([
+      this.teams(db, divisionId),
+      db.selectFrom('league.division_schedules').selectAll().where('division_id', '=', divisionId).executeTakeFirst(),
+      db.selectFrom('league.games')
+        .select(['id', 'schedule_id', 'stage', 'round', 'status', 'home_season_team_id', 'away_season_team_id',
+          'home_score', 'away_score', 'home_seed', 'away_seed', 'home_source_game_id'])
+        .where('division_id', '=', divisionId).execute(),
+    ]);
+    return { divisionId, teams, schedule, games, preliminary: games.filter((game) => game.stage === 'preliminary') };
+  }
+
+  // Use the same fixtures and registrations for eligibility, diagnostics and the locked save.
+  private async divisionPlan(db: Database, context: DivisionContext, thirdPlace?: boolean, playoffTeams?: number) {
+    const fixtures = await this.divisionFixtures(db, context.divisionId);
+    const { teams, schedule, games, preliminary } = fixtures;
+    const manualPreliminaries = preliminary.length > 0 && (!schedule || schedule.format === 'manual');
+    const hasPlayoffGames = games.length > preliminary.length;
+    let playoff: ReturnType<ScheduleService['playoffMatches']> | null = null;
+    let playoffReason = context.status === 'completed' ? 'Completed seasons cannot be changed.'
+      : teams.length < 4 ? 'Playoffs need at least four registered teams.'
+      : !schedule && !preliminary.length ? 'Schedule preliminary games before adding playoffs.' : undefined;
+    if (!playoffReason) {
+      try { playoff = this.playoffMatches(fixtures, thirdPlace, playoffTeams); }
+      catch (error) {
+        if (!(error instanceof BadRequestException)) throw error;
+        playoffReason = error.message;
+      }
+    }
+    const preliminaryReason = context.status === 'completed' ? 'Completed seasons cannot be changed.'
+      : manualPreliminaries ? playoffReason ?? 'Manual preliminary games are already scheduled. Turn on playoffs to add a bracket.'
+      : schedule ? 'This division already has a generated round robin.'
+      : teams.length < 2 ? 'At least two teams are required.'
+      : teams.length > 32 ? 'A generated schedule supports at most 32 teams.' : undefined;
+    return { teams, teamCount: teams.length, hasSchedule: !!schedule, manualPreliminaries, hasPlayoffGames,
+      canGeneratePreliminary: !preliminaryReason, preliminaryReason, playoffReason, playoffStage: playoff?.matches[0]?.stage ?? null,
+      playoffs: !!schedule?.playoffs, thirdPlace: !!schedule?.third_place, playoffTeams: schedule?.playoff_teams ?? null, playoff };
+  }
+
   private async seasonDivisions(db: Database, season: Awaited<ReturnType<ScheduleService['seasonContext']>>, thirdPlace?: boolean, playoffTeams?: number) {
     const divisions = await db.selectFrom('league.divisions').select(['id', 'name']).where('season_id', '=', season.seasonId).orderBy('name').orderBy('id').execute();
     return Promise.all(divisions.map(async (division) => {
       const context = { ...season, divisionId: division.id };
-      const [teams, schedule, games] = await Promise.all([
-        this.teams(db, division.id),
-        db.selectFrom('league.division_schedules').selectAll().where('division_id', '=', division.id).executeTakeFirst(),
-        db.selectFrom('league.games').select(['stage', 'status']).where('division_id', '=', division.id).execute(),
-      ]);
-      let playoff: Awaited<ReturnType<ScheduleService['playoffMatches']>> | null = null;
-      let playoffReason = !schedule ? 'Generate the round robin first.' : 'Complete the previous round before scheduling playoffs.';
-      if (schedule && season.status !== 'completed') {
-        try { playoff = await this.playoffMatches(db, context, thirdPlace, playoffTeams); }
-        catch (error) {
-          if (!(error instanceof BadRequestException)) throw error;
-          playoffReason = error.message;
-        }
-      }
-      const preliminaryReason = schedule || games.some((game) => game.stage === 'preliminary')
-        ? 'This division already has preliminary games or a generated schedule.'
-        : teams.length < 2 ? 'At least two teams are required.'
-          : teams.length > 32 ? 'A generated schedule supports at most 32 teams.' : undefined;
-      const playoffStage = playoff?.matches[0]?.stage as 'quarterfinal' | 'semifinal' | 'final' | undefined ?? null;
-      return { id: division.id, name: division.name, teamCount: teams.length, hasSchedule: !!schedule,
-        canGeneratePreliminary: season.status !== 'completed' && !preliminaryReason,
-        playoffs: !!schedule?.playoffs, thirdPlace: !!schedule?.third_place, playoffTeams: schedule?.playoff_teams ?? null, playoffStage,
-        preliminaryReason, playoffReason: playoff ? undefined : playoffReason, context, teams, labels: playoff?.labels ?? teams, playoff };
+      const plan = await this.divisionPlan(db, context, thirdPlace, playoffTeams);
+      return { ...division, context, ...plan };
     }));
   }
 
@@ -244,11 +248,10 @@ export class ScheduleService {
     const season = await this.seasonContext(user, seasonId, this.db);
     const [divisions, latest] = await Promise.all([this.seasonDivisions(this.db, season), this.lastPreliminaryGameAt(this.db, seasonId)]);
     return { lastPreliminaryGameAt: latest?.toISOString() ?? null,
-      divisions: divisions.map(({ context: _context, playoff: _playoff, labels: _labels, ...division }) => division) };
+      divisions: divisions.map(({ context: _context, playoff: _playoff, ...division }) => division) };
   }
 
-  // One generation covers the round robin and, when requested, each division's playoff bracket. A division whose round robin
-  // already exists gets only its bracket. Bracket games use their own dates after the round robin and take the earliest open slots.
+  // Divisions with existing preliminaries get only their bracket. Bracket games use their own dates and the earliest open slots.
   private async seasonPlan(db: Database, season: Awaited<ReturnType<ScheduleService['seasonContext']>>, input: SchedulePreviewDto, allowEmpty = false) {
     if (season.status === 'completed') throw new BadRequestException('Completed seasons cannot be changed');
     if (input.thirdPlace && !input.playoffs) throw new BadRequestException('A third-place game requires playoffs');
@@ -265,10 +268,10 @@ export class ScheduleService {
     });
     const included = planned.filter((division) => division.fixtures.length || division.bracket);
     const details = planned.map((division) => {
-      const reason = included.includes(division) ? undefined : input.playoffs && division.hasSchedule ? division.playoffReason : division.preliminaryReason;
+      const reason = included.includes(division) ? undefined : input.playoffs && (division.hasSchedule || division.manualPreliminaries) ? division.playoffReason : division.preliminaryReason;
       const notice = input.playoffs && division.fixtures.length && !division.bracket ? 'Fewer than four teams; round robin only.'
         : input.playoffs && input.playoffTeams === 8 && division.bracket && division.teamCount < 8 ? 'Fewer than eight teams; the top four make the playoffs.' : undefined;
-      return { id: division.id, name: division.name, teamCount: division.teamCount, ...(reason ? { reason } : {}),
+      return { id: division.id, name: division.name, teamCount: division.teamCount, manualPreliminaries: division.manualPreliminaries, ...(reason ? { reason } : {}),
         roundRobin: division.fixtures.length > 0, playoffs: !!division.bracket, ...(division.bracket ? { playoffTeams: division.bracket.playoffTeams } : {}),
         ...(notice ? { notice } : {}) };
     });
@@ -486,16 +489,17 @@ export class ScheduleService {
         this.trySchedule(() => validateSchedule(this.withAliases(group.entries.map(({ game }) => game), plan.matches), group.availability, existing));
       }
       for (const division of plan.included) {
-        let scheduleId = division.playoff?.schedule.id;
+        let scheduleId: string;
         if (division.fixtures.length) {
           const playoffs = !!division.bracket;
           const schedule = await tx.insertInto('league.division_schedules').values({ division_id: division.id, format: input.format, playoffs,
             third_place: playoffs && !!input.thirdPlace, playoff_teams: division.bracket?.playoffTeams ?? 4, team_ids: division.teams.map((team) => team.id) }).returning('id').executeTakeFirstOrThrow();
           scheduleId = schedule.id;
+        } else {
+          if (!division.playoff) throw new BadRequestException('The playoff schedule changed; generate a new preview');
+          scheduleId = await this.recordPlayoffs(tx, division.id, division.playoff);
         }
-        if (!scheduleId) throw new BadRequestException('The playoff schedule changed; generate a new preview');
         await this.insert(tx, division.context, scheduleId, input.games.filter((game) => game.divisionId === division.id), [...division.fixtures, ...(division.bracket?.matches ?? [])]);
-        if (!division.fixtures.length && division.playoff) await this.recordPlayoffs(tx, scheduleId, division.playoff.thirdPlace, division.playoff.playoffTeams);
       }
       return { saved: input.games.length };
     });
@@ -577,33 +581,35 @@ export class ScheduleService {
     return Array.from({ length: count }, (_, index) => ({ id: seedSlot(divisionId, index + 1), name: seedLabel(index + 1) }));
   }
 
-  // Any division with a generated round robin and at least four teams can schedule playoffs; the bracket size and third-place game are chosen here.
-  private async playoffMatches(db: Database, context: DivisionContext, thirdPlaceChoice?: boolean, playoffTeamsChoice?: number) {
-    this.editable(context);
-    const [schedule, teams, games] = await Promise.all([
-      db.selectFrom('league.division_schedules').selectAll().where('division_id', '=', context.divisionId).executeTakeFirst(),
-      this.teams(db, context.divisionId),
-      db.selectFrom('league.games').selectAll().where('division_id', '=', context.divisionId).execute(),
-    ]);
-    if (!schedule) throw new BadRequestException('Generate the round robin before scheduling playoffs');
-    if (teams.length < 4) throw new BadRequestException('Playoffs need at least four teams');
-    const thirdPlace = thirdPlaceChoice ?? schedule.third_place;
-    if (teams.length !== schedule.team_ids.length || teams.some((team) => !schedule.team_ids.includes(team.id))) throw new BadRequestException('Division teams changed since the schedule was generated');
-    const preliminary = games.filter((game) => game.stage === 'preliminary');
-    const expected = roundRobin(schedule.team_ids, schedule.format as 'single' | 'double');
-    const generated = preliminary.filter((game) => game.schedule_id === schedule.id);
-    this.sameMatches(expected, generated.map((game) => ({ homeTeamId: game.home_season_team_id!, awayTeamId: game.away_season_team_id!,
-      round: game.round ?? 0, stage: 'preliminary', scheduledAt: '', venueId: '', durationMinutes: 1 })));
+  private playoffMatches(fixtures: DivisionFixtures, thirdPlaceChoice?: boolean, playoffTeamsChoice?: number) {
+    const { divisionId, teams, schedule, games, preliminary } = fixtures;
+    if (schedule && (teams.length !== schedule.team_ids.length || teams.some((team) => !schedule.team_ids.includes(team.id)))) {
+      throw new BadRequestException('Division teams changed since the schedule was saved.');
+    }
+    if (schedule && schedule.format !== 'manual') {
+      // A partially deleted generated schedule must never qualify as a manual one.
+      if (schedule.format !== 'single' && schedule.format !== 'double') throw new BadRequestException('Unknown schedule format.');
+      const expected = roundRobin(schedule.team_ids, schedule.format);
+      const generated = preliminary.filter((game) => game.schedule_id === schedule.id);
+      this.sameMatches(expected, generated.map((game) => ({ homeTeamId: game.home_season_team_id!, awayTeamId: game.away_season_team_id!,
+        round: game.round ?? 0, stage: 'preliminary' })), 'The saved games no longer match the generated round robin.');
+    } else {
+      // An uneven schedule is valid as long as every registration appears on either side.
+      const participants = new Set(preliminary.flatMap((game) => [game.home_season_team_id, game.away_season_team_id]));
+      const missing = teams.filter((team) => !participants.has(team.id)).map((team) => team.name).sort();
+      if (missing.length) throw new BadRequestException(`Schedule a preliminary game for ${missing.join(', ')} before adding playoffs.`);
+    }
+    const thirdPlace = thirdPlaceChoice ?? schedule?.third_place ?? false;
     if (games.some((game) => game.stage === 'final' || game.stage === 'third_place')) throw new BadRequestException('Playoff games are already scheduled.');
     const quarterfinals = games.filter((game) => game.stage === 'quarterfinal');
     const semifinals = games.filter((game) => game.stage === 'semifinal');
     if (!quarterfinals.length && !semifinals.length) {
-      // The whole bracket at once. Until every round-robin game is final, the first round takes seeds that the standings fill in later.
-      const playoffTeams = this.playoffSize(teams.length, playoffTeamsChoice ?? schedule.playoff_teams)!;
+      // The first round waits for every preliminary result, including manual games.
+      const playoffTeams = this.playoffSize(teams.length, playoffTeamsChoice ?? schedule?.playoff_teams)!;
       const complete = preliminary.every((game) => game.status === 'completed');
       const seeds = complete ? calculateStandings(teams, preliminary.map((game) => ({ homeId: game.home_season_team_id!, awayId: game.away_season_team_id!,
-        homeScore: game.home_score!, awayScore: game.away_score! }))).slice(0, playoffTeams) : this.seeds(context.divisionId, playoffTeams);
-      const bracket = this.bracket(context.divisionId, seeds, thirdPlace);
+        homeScore: game.home_score!, awayScore: game.away_score! }))).slice(0, playoffTeams) : this.seeds(divisionId, playoffTeams);
+      const bracket = this.bracket(divisionId, seeds, thirdPlace);
       return { teams, labels: [...teams, ...bracket.labels], matches: bracket.matches, schedule, thirdPlace, playoffTeams };
     }
     // Bracket games saved before the rest: the later rounds take each result now if it is in, or when it is recorded.
@@ -629,19 +635,33 @@ export class ScheduleService {
         name: resultLabel(outcome, stage, index + 1, name(game.home_season_team_id, game.home_seed), name(game.away_season_team_id, game.away_seed)) });
       return { winner: slot('winner'), loser: slot('loser') };
     });
-    const later = this.laterRounds(context.divisionId, results, stage, Math.max(...current.map((game) => game.round ?? 1)), thirdPlace);
+    const later = this.laterRounds(divisionId, results, stage, Math.max(...current.map((game) => game.round ?? 1)), thirdPlace);
     return { teams, labels: [...teams, ...results.flatMap((result) => [result.winner, result.loser]), ...later.labels], matches: later.matches, schedule, thirdPlace,
       playoffTeams: quarterfinals.length ? 8 : 4 };
   }
 
-  // Once a bracket is saved the season requires its championship, and the third-place game if chosen.
-  private async recordPlayoffs(tx: Transaction<DB>, scheduleId: string, thirdPlace: boolean, playoffTeams: number) {
-    await tx.updateTable('league.division_schedules').set({ playoffs: true, third_place: thirdPlace, playoff_teams: playoffTeams }).where('id', '=', scheduleId).execute();
+  // Only the bracket references a manual schedule. Removing its last game releases the registration lock.
+  private async recordPlayoffs(tx: Transaction<DB>, divisionId: string, playoff: ReturnType<ScheduleService['playoffMatches']>) {
+    const options = { playoffs: true, third_place: playoff.thirdPlace, playoff_teams: playoff.playoffTeams };
+    if (playoff.schedule) {
+      await tx.updateTable('league.division_schedules').set(options).where('id', '=', playoff.schedule.id).execute();
+      return playoff.schedule.id;
+    }
+    const schedule = await tx.insertInto('league.division_schedules').values({
+      division_id: divisionId, format: 'manual', team_ids: playoff.teams.map((team) => team.id), ...options,
+    }).returning('id').executeTakeFirstOrThrow();
+    return schedule.id;
+  }
+
+  private async divisionPlayoffs(db: Database, context: DivisionContext, input: PlayoffOptionsDto) {
+    const { playoff, playoffReason } = await this.divisionPlan(db, context, input.thirdPlace, input.playoffTeams);
+    if (!playoff) throw new BadRequestException(playoffReason);
+    return playoff;
   }
 
   async previewPlayoffs(user: string, divisionId: string, input: PlayoffOptionsDto) {
     const context = await this.context(user, divisionId, this.db);
-    const { teams, labels, matches } = await this.playoffMatches(this.db, context, input.thirdPlace, input.playoffTeams);
+    const { teams, labels, matches } = await this.divisionPlayoffs(this.db, context, input);
     await this.validateVenues(this.db, context.leagueId, input.availability);
     await this.validatePlayoffDates(this.db, context, input.availability);
     this.checkTeamAvailability(input.availability, teams.map((team) => team.id));
@@ -654,15 +674,16 @@ export class ScheduleService {
     return this.db.transaction().execute(async (tx) => {
       const context = await this.context(user, divisionId, tx, true);
       await this.leagueLock(tx, context.leagueId);
-      const { teams, matches, schedule, thirdPlace, playoffTeams } = await this.playoffMatches(tx, context, input.thirdPlace, input.playoffTeams);
+      const playoff = await this.divisionPlayoffs(tx, context, input);
+      const { teams, matches } = playoff;
       await this.validateVenues(tx, context.leagueId, input.availability);
       await this.validatePlayoffDates(tx, context, input.availability);
       this.checkTeamAvailability(input.availability, teams.map((team) => team.id));
       this.sameMatches(matches, input.games);
       const existing = await this.existing(tx, context.leagueId, input.availability);
       this.trySchedule(() => validateSchedule(this.withAliases(input.games, matches), input.availability, existing));
-      await this.insert(tx, context, schedule.id, input.games, matches);
-      await this.recordPlayoffs(tx, schedule.id, thirdPlace, playoffTeams);
+      const scheduleId = await this.recordPlayoffs(tx, divisionId, playoff);
+      await this.insert(tx, context, scheduleId, input.games, matches);
       return { saved: input.games.length };
     });
   }

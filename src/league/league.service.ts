@@ -772,7 +772,12 @@ export class LeagueService {
     if (teams[0].division_id !== teams[1].division_id) throw new BadRequestException('Teams must belong to the same division');
     return { division_id: teams[0].division_id, home_season_team_id: dto.homeTeamId! as string | null, away_season_team_id: dto.awayTeamId! as string | null, scheduled_at: new Date(dto.scheduledAt), venue_id: dto.venueId ?? null };
   }
-  async createGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx); const values = await this.gameValues(user, season, dto, tx); return tx.insertInto('league.games').values({ season_id: id, ...values, duration_minutes: dto.durationMinutes ?? null, home_score: null, away_score: null }).returningAll().executeTakeFirstOrThrow(); }); }
+  private async checkPreliminaryChanges(tx: Database, divisions: string[]) {
+    const playoff = await tx.selectFrom('league.games').select('id')
+      .where('division_id', 'in', divisions).where('stage', '!=', 'preliminary').executeTakeFirst();
+    if (playoff) throw new BadRequestException('Remove the playoff bracket before adding preliminary games or changing their teams.');
+  }
+  async createGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => { const season = await this.season(user, id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx); const values = await this.gameValues(user, season, dto, tx); await this.checkPreliminaryChanges(tx, [values.division_id]); return tx.insertInto('league.games').values({ season_id: id, ...values, duration_minutes: dto.durationMinutes ?? null, home_score: null, away_score: null }).returningAll().executeTakeFirstOrThrow(); }); }
   async editGame(user: string, id: string, dto: GameDto) { return this.db.transaction().execute(async (tx) => {
     const initial = await tx.selectFrom('league.games').select(['season_id']).where('id', '=', id).executeTakeFirst(); if (!initial) throw new NotFoundException();
     const season = await this.season(user, initial.season_id, tx, true); this.editable(season.status); await this.scheduleLock(season.league_id, tx);
@@ -786,6 +791,7 @@ export class LeagueService {
       || game.venue_id !== values.venue_id || (dto.durationMinutes !== undefined && game.duration_minutes !== dto.durationMinutes);
     const participantsChanged = game.home_season_team_id !== values.home_season_team_id || game.away_season_team_id !== values.away_season_team_id;
     if (!scheduleChanged && !participantsChanged) return game;
+    if (participantsChanged) await this.checkPreliminaryChanges(tx, [game.division_id, values.division_id]);
 
     const start = values.scheduled_at.getTime();
     const end = start + duration * 60_000;
