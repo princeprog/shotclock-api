@@ -73,9 +73,19 @@ export class LiveService {
   }
 
   async get(user: string, gameId: string) {
-    const { role } = await this.access(user, gameId, this.db);
+    const { role, forfeited_by_season_team_id: forfeitedBy } = await this.access(user, gameId, this.db);
     const permissions = permissionsFor(role);
     const snapshot = await this.snapshot(gameId);
+    // A direct console visit can open a manual final. There are no individual
+    // appearances or plays to infer from the two teams' registered rosters.
+    if (permissions.score && snapshot.finalScore && !snapshot.live) {
+      const forfeit = !forfeitedBy ? null : forfeitedBy === snapshot.home.seasonTeamId ? 'home' : 'away';
+      return {
+        ...snapshot, role, permissions, forfeit, bestPlayer: null, plays: [],
+        home: { ...snapshot.home, score: snapshot.finalScore.home ?? snapshot.home.score, players: [] },
+        away: { ...snapshot.away, score: snapshot.finalScore.away ?? snapshot.away.score, players: [] },
+      };
+    }
     if (permissions.score) return { ...snapshot, role, permissions };
     // Allowlist the timekeeper response on every read and mutation. The public
     // scoreboard strips operator information, which this authenticated console needs.
