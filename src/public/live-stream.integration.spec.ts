@@ -62,6 +62,10 @@ databaseTests('public live games against isolated PostgreSQL', () => {
     const [rays, suns] = (await get(`/seasons/${season.id}/teams?divisionId=${open.id}`).expect(200)).body as { id: string }[];
     const player = (await post(`/organizations/${org.id}/players`, { firstName: 'Lia', lastName: 'Santos', dateOfBirth: '2000-01-01' }).expect(201)).body;
     const roster = (await post(`/season-teams/${rays.id}/roster`, { playerId: player.id, jerseyNumber: 9 }).expect(201)).body;
+    const opponent = (await post(`/organizations/${org.id}/players`, {
+      firstName: 'Test', lastName: 'Opponent', dateOfBirth: '2000-01-01',
+    }).expect(201)).body;
+    const opponentRoster = (await post(`/season-teams/${suns.id}/roster`, { playerId: opponent.id, jerseyNumber: 4 }).expect(201)).body;
     await post(`/seasons/${season.id}/status`, { status: 'active' }).expect(201);
     const game = await app.get(DatabaseService).db.insertInto('league.games').values({ season_id: season.id, division_id: open.id, home_season_team_id: rays.id, away_season_team_id: suns.id, stage: 'preliminary', status: 'scheduled', scheduled_at: new Date() }).returning('id').executeTakeFirstOrThrow();
     const deviceId = randomUUID();
@@ -136,6 +140,30 @@ databaseTests('public live games against isolated PostgreSQL', () => {
     const leaders = (await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/stats/players`).expect(200)).body;
     expect(leaders.players).toEqual([expect.objectContaining({ player: { rosterId: roster.id, name: 'Lia Santos', jersey: null }, team: expect.objectContaining({ id: rays.id, name: 'Rays' }), games: 1, perGame: expect.objectContaining({ points: 3 }) })]);
     expect((await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/teams/${rays.id}`).expect(200)).body.players[0].totals.points).toBe(3);
+    // A zero-stat appearance counts exactly once, even when the final is reopened.
+    const nextGame = (await post(`/seasons/${season.id}/games`, {
+      homeTeamId: rays.id, awayTeamId: suns.id, scheduledAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }).expect(201)).body;
+    const next = '/games/' + nextGame.id + '/live';
+    const standings = async () => (await request(app.getHttpServer()).get(root + '/stats/players').expect(200)).body.players;
+    await post(next + '/start', { deviceId, periodCount: 1, periodMinutes: 10, overtimeMinutes: 5, bonusFouls: 5 }).expect(201);
+    await post(next + '/participation', { deviceId, rosterId: roster.id, status: 'played' }).expect(201);
+    await post(next + '/events', { deviceId, events: [{
+      id: randomUUID(), kind: 'points', points: 2, seasonTeamId: suns.id, rosterId: opponentRoster.id,
+      period: 1, clockMs: 500000, recordedAt: new Date().toISOString(),
+    }] }).expect(201);
+    await post(next + '/finish', { deviceId }).expect(201);
+    const bothGames = [expect.objectContaining({ games: 2, perGame: expect.objectContaining({ points: 1.5 }) })];
+    expect(await standings()).toEqual(bothGames);
+    const box = (await request(app.getHttpServer()).get(root + '/games/' + nextGame.id).expect(200)).body.game;
+    expect(box.home.players).toMatchObject([{ name: 'Lia Santos', points: 0 }]);
+    expect(box.away).toMatchObject({ score: 2, players: [] });
+    await post(next + '/reopen', {}).expect(201);
+    expect(await standings()).toEqual(leaders.players);
+    await post(next + '/claim', { deviceId }).expect(201);
+    await post(next + '/finish', { deviceId }).expect(201);
+    expect(await standings()).toEqual(bothGames);
+
     await db.updateTable('league.organization_players').set({ processing_restricted_at: new Date() })
       .where('organization_id', '=', org.id).where('player_id', '=', player.id).execute();
     const restricted = await finalGame();
