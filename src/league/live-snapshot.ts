@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import type { Kysely, Transaction } from 'kysely';
 import type { DB } from '../database/db';
 import { timingSnapshot } from './clock-state';
+import { timeoutStatus } from './linked-timeouts';
 import { labelPending } from './bracket';
 
 type Database = Kysely<DB> | Transaction<DB>;
@@ -26,6 +27,11 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
   const game = rows[0];
   if (!game) throw new NotFoundException();
   const shot = state?.timing_mode === 'both' ? await db.selectFrom('league.game_shot_clocks').selectAll().where('game_id','=',gameId).executeTakeFirst() : undefined;
+  const timeout = includeScorer && state && state.timing_mode !== 'stats'
+    ? await db.selectFrom('league.game_timeouts').selectAll().where('game_id', '=', gameId)
+      .orderBy((eb) => eb('status', 'in', ['pending', 'active']), 'desc')
+      .orderBy('updated_at', 'desc').orderBy('requested_at', 'desc').orderBy('id').executeTakeFirst()
+    : undefined;
   const teamIds = [game.home_season_team_id, game.away_season_team_id].filter((id): id is string => !!id);
   const rosters = teamIds.length ? await db.selectFrom('league.rosters as r').innerJoin('league.players as p', 'p.id', 'r.player_id')
     .select(['r.id', 'r.season_team_id', 'r.jersey_number', 'p.first_name', 'p.last_name']).where('r.season_team_id', 'in', teamIds)
@@ -64,6 +70,10 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
     leagueName: game.league_name, seasonName: game.season_name, divisionName: game.division_name, venueName: game.venue_name, timeZone: game.time_zone, seasonStatus: game.season_status,
     format: { periodCount: format.period_count, periodMinutes: format.period_minutes, overtimeMinutes: format.overtime_minutes, bonusFouls: format.bonus_fouls },
     timingAvailable: includeScorer && process.env.ENABLE_GAME_TIMING === 'true',
+    ...(includeScorer && state && state.timing_mode !== 'stats' ? {
+      linkedTimeout: timeout ? { id: timeout.id, period: timeout.period, status: timeoutStatus(timeout, state, Date.now()),
+        side: timeout.season_team_id === game.home_season_team_id ? 'home' as const : 'away' as const } : null,
+    } : {}),
     ...(state && state.timing_mode !== 'stats' ? timingSnapshot(state,shot,includeScorer) : {clock:null,shotClock:null,timing:null}),
     table: null,
     period,
@@ -75,7 +85,8 @@ export async function liveSnapshot(db: Database, gameId: string, includeScorer =
     recordedPlays: counted.filter((event) => event.kind !== 'period_end').length,
     plays: events.slice(-30).reverse().map((event) => ({ id: event.id, revision: event.revision, sequence: event.sequence, kind: event.kind, points: event.points, seasonTeamId: event.season_team_id, rosterId: event.roster_id,
       player: event.roster_id ? names.get(event.roster_id) ?? null : null, period: event.period, clockMs: event.clock_ms, voided: !!event.voided_at })),
-    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, userId: state.scorer_user_id, name: state.scorer_name?.trim() || state.scorer_email } : null,
+    scorer: includeScorer && state?.scorer_device_id ? { deviceId: state.scorer_device_id, userId: state.scorer_user_id, name: state.scorer_name?.trim() || state.scorer_email,
+      ...(state.timing_mode !== 'stats' && { claimId: state.scorer_claim_id }) } : null,
     live: !!state, startedAt: state?.started_at ?? null, finishedAt: state?.finished_at ?? null,
   };
 }

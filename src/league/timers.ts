@@ -2,6 +2,7 @@
 export const actions = [
   'start','pause','setGame','full','short','resetAndHold','setShot','holdShot','resumeShot',
   'hideShot','showShot','timeout','holdTimeout','resumeTimeout','cancelTimeout',
+  'chargeTimeout','confirmTimeout','declineTimeout',
   'home','away','clear','buzz',
 ] as const;
 export type Action = typeof actions[number];
@@ -46,6 +47,11 @@ export function advance(state: Timers, action: Action, at: number, ms?: number):
       next.game = stopped(ms);
       break;
     case 'timeout': pause(); next.timeout = {ms:state.timeoutMs,since:at}; break;
+    case 'chargeTimeout': case 'confirmTimeout':
+      pause();
+      next.timeout = value.timeout ? state.timeout : { ms: state.timeoutMs, since: at };
+      break;
+    case 'declineTimeout': break;
     case 'holdTimeout': case 'resumeTimeout':
       valid(next.timeout,'No active timeout.');
       next.timeout.since = action === 'holdTimeout' ? null : at;

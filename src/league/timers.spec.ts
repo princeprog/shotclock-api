@@ -3,6 +3,14 @@ import { advance, initialTimers, reading } from './timers';
 describe('venue clocks', () => {
   const base = initialTimers(60000, 60, 24, 14);
   const run = advance(base, 'start', 1000);
+  it.each(['chargeTimeout', 'confirmTimeout'] as const)('%s pauses play once or links a running or held timer', (action) => {
+    const timeout = advance(run, action, 2000);
+    expect(reading(timeout, 12000)).toEqual({ game: 59000, shot: 23000, timeout: 50000 });
+    expect(advance(timeout, action, 12000).timeout).toEqual(timeout.timeout);
+    const held = advance(timeout, 'holdTimeout', 12000);
+    expect(advance(held, action, 20000).timeout).toEqual({ ms: 50000, since: null });
+    expect(advance(timeout, action, 62000).timeout).toEqual({ ms: 60000, since: 62000 });
+  });
   it('resets and holds the configured full shot clock until the inbound', () => {
     const live = advance(initialTimers(60000, 60, 30, 20), 'start', 1000);
     const held = advance(advance(live, 'hideShot', 2000), 'resetAndHold', 4000);

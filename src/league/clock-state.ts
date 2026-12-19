@@ -3,6 +3,7 @@ import type { Selectable, Transaction } from 'kysely';
 import type { DB, LeagueGameLiveStates } from '../database/db';
 import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
 import { advance, reading, type Timers } from './timers';
+import { applyTimeout, checkTimeoutCommand, scorerRequest } from './linked-timeouts';
 
 type State = Selectable<LeagueGameLiveStates>;
 type Tx = Transaction<DB>;
@@ -63,26 +64,39 @@ export function control(s: State, user: string, dto: ControlDto, claim?: ClaimDt
   throw new ConflictException('Claim clock control on this device first.');
 }
 
-export async function applyCommand(tx: Tx, s: State, user: string, dto: CommandDto) {
-  control(s,user,dto);
+export async function applyCommand(tx: Tx, s: State, user: string, dto: CommandDto, teams: (string | null)[]) {
+  // Request and withdrawal belong to the scorer and never move the clock.
+  const request = scorerRequest(dto.action);
+  if (!request) control(s,user,dto);
+  else if (s.timing_mode === 'stats' || dto.epoch !== s.clock_epoch)
+    throw new ConflictException('Clock control changed. Review the timeout.');
+  checkTimeoutCommand(s, dto, teams);
   const gameId=s.game_id;
-  const payload=JSON.stringify([dto.deviceId,dto.epoch,dto.revision,dto.at,dto.action,dto.ms]);
+  const fields = [dto.deviceId,dto.epoch,dto.revision,dto.at,dto.action,dto.ms];
+  // Preserve the journal format for retries queued before the upgrade.
+  const payload=JSON.stringify(dto.period ? [...fields,dto.period,dto.seasonTeamId,dto.timeoutId,dto.scorerClaimId] : fields);
   const prior=await tx.selectFrom('league.timing_commands').select(['payload','user_id'])
     .where('game_id','=',gameId).where('command_id','=',dto.commandId).executeTakeFirst();
   if(prior){
     if(prior.payload!==payload || prior.user_id!==user) throw new ConflictException('This command was already used.');
     return;
   }
-  if(dto.revision!==s.clock_revision) throw new ConflictException('Clock changed on another tab. Review pending changes.');
+  const withdraw = dto.action === 'withdrawTimeout';
+  if(!withdraw && dto.revision!==s.clock_revision) throw new ConflictException('Clock changed on another tab. Review pending changes.');
   const now=Date.now();
-  if(dto.at>now+2000 || dto.at<(s.clock_changed_at?.getTime() ?? 0)-1000) throw new ConflictException('Time is out of sync. Confirm the venue clock.');
+  if(dto.at>now+2000 || (!withdraw && dto.at<(s.clock_changed_at?.getTime() ?? 0)-1000)) throw new ConflictException('Time is out of sync. Confirm the venue clock.');
   const at=Math.max(s.clock_changed_at?.getTime()??0,Math.min(dto.at,now));
+  await tx.insertInto('league.timing_commands').values({game_id:gameId,command_id:dto.commandId,user_id:user,device_id:dto.deviceId,
+    epoch:s.clock_epoch,revision:s.clock_revision+(request ? 0 : 1),payload}).execute();
+  if (dto.action === 'requestTimeout' || dto.action === 'withdrawTimeout') {
+    await applyTimeout(tx, s, dto, at, reading(timers(s), at).game, payload);
+    return {};
+  }
   const shot=s.timing_mode==='both' ? await tx.selectFrom('league.game_shot_clocks').selectAll().where('game_id','=',gameId).executeTakeFirstOrThrow() : undefined;
   let next: Timers;
   try { next=advance(timers(s,shot),dto.action,at,dto.ms); }
   catch(error){ throw new BadRequestException((error as Error).message); }
-  await tx.insertInto('league.timing_commands').values({game_id:gameId,command_id:dto.commandId,user_id:user,device_id:dto.deviceId,
-    epoch:s.clock_epoch,revision:s.clock_revision+1,payload}).execute();
+  await applyTimeout(tx, s, dto, at, next.game.ms, payload);
   const date=(ms?:number|null)=>ms==null ? null : new Date(ms);
   if(next.shot) await tx.updateTable('league.game_shot_clocks').set({remaining_ms:next.shot.ms,
     running_since:date(next.shot.since), visible:next.shot.visible,last_shot_at:new Date(at)}).where('game_id','=',gameId).execute();
