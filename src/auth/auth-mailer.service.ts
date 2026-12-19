@@ -73,6 +73,12 @@ export class AuthMailer {
     await this.deliver(email, `Join ${leagueName} as a ${role}`, `${inviterName} invited you to join ${leagueName} at ${organization} as a ${role} on Shotclock. This link expires in 7 days. ${url}`);
   }
 
+  async sendStaff(email: string, organization: string, token: string) {
+    const url = new URL('/invitations/accept', this.frontend);
+    url.hash = new URLSearchParams({ token }).toString();
+    return this.deliver(email, 'Shotclock administrator invitation', 'You have been invited to help manage ' + organization + ' as an administrator. This link expires in 7 days. ' + url);
+  }
+
   async sendOwnership(email: string, organization: string, token: string, transfer: boolean) {
     const url = new URL('/invitations/accept', this.frontend);
     url.hash = new URLSearchParams({ token }).toString();

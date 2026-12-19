@@ -1,3 +1,4 @@
+import { canManage } from './organization-access';
 import { permissionsFor, type OfficialRole } from './official-access';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
@@ -20,10 +21,10 @@ export class ScorekeepersService {
   constructor(private readonly database: DatabaseService, private readonly mailer: AuthMailer, private readonly limits: RateLimitService) {}
   private get db() { return this.database.db; }
 
-  private async ownedLeague(user: string, leagueId: string, db: Database = this.db) {
+  private async managedLeague(user: string, leagueId: string, db: Database = this.db) {
     const found = await db.selectFrom('league.leagues as l').innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .select(['l.id', 'l.name', 'l.archived_at', 'o.archived_at as organization_archived_at', 'o.name as organization_name', 'o.suspended_at'])
-      .where('l.id', '=', leagueId).where('o.owner_user_id', '=', user)
+      .where('l.id', '=', leagueId).where(canManage(user, 'o.id', db.isTransaction))
       .$if(db.isTransaction, (q) => q.forShare('o')).executeTakeFirst();
     const league = requireActiveOrganization(found);
     ensureNotArchived(league.archived_at, league.organization_archived_at);
@@ -31,7 +32,7 @@ export class ScorekeepersService {
   }
 
   async list(user: string, leagueId: string) {
-    await this.ownedLeague(user, leagueId);
+    await this.managedLeague(user, leagueId);
     const [members, invitations] = await Promise.all([
       this.db.selectFrom('league.league_members as m').innerJoin('auth.users as u', 'u.id', 'm.user_id')
         .select(['m.id', 'm.role', 'm.user_id as userId', 'u.email', 'u.name', 'm.created_at as createdAt'])
@@ -49,7 +50,7 @@ export class ScorekeepersService {
     const token = randomBytes(32).toString('base64url');
     const expires = new Date(Date.now() + INVITATION_DAYS * 86_400_000);
     const { invitation, league, inviter } = await this.db.transaction().execute(async (tx) => {
-      const league = await this.ownedLeague(user, leagueId, tx);
+      const league = await this.managedLeague(user, leagueId, tx);
       const inviter = await tx.selectFrom('auth.users').select(['email', 'name']).where('id', '=', user).executeTakeFirstOrThrow();
       if (inviter.email.toLowerCase() === email) throw new BadRequestException('You already manage this league');
       const member = await tx.selectFrom('league.league_members as m').innerJoin('auth.users as u', 'u.id', 'm.user_id').select('m.id')
@@ -71,7 +72,7 @@ export class ScorekeepersService {
   async revoke(user: string, invitationId: string) { return this.db.transaction().execute(async (tx) => {
     const invitation = await tx.selectFrom('league.invitations').select(['id', 'league_id', 'accepted_at', 'revoked_at']).where('id', '=', invitationId).forUpdate().executeTakeFirst();
     if (!invitation) throw new NotFoundException();
-    await this.ownedLeague(user, invitation.league_id, tx);
+    await this.managedLeague(user, invitation.league_id, tx);
     if (invitation.accepted_at || invitation.revoked_at) throw new ConflictException('This invitation is no longer pending');
     await tx.updateTable('league.invitations').set({ revoked_at: new Date() }).where('id', '=', invitationId).execute();
     return { revoked: true };
@@ -86,7 +87,7 @@ export class ScorekeepersService {
       const member = await tx.selectFrom('league.league_members').select(['id','league_id','user_id','role'])
         .where('id','=',memberId).forUpdate().executeTakeFirst();
       if (!member) throw new NotFoundException();
-      await this.ownedLeague(user, member.league_id, tx);
+      await this.managedLeague(user, member.league_id, tx);
       if (role === member.role) return { id: memberId, role };
       if (role) {
         await tx.updateTable('league.league_members').set({ role, updated_at: new Date() }).where('id','=',memberId).execute();
@@ -175,11 +176,11 @@ export class ScorekeepersService {
   // Leagues the user owns or keeps score for, with their live games and the next upcoming scheduled games from today on.
   async scorekeeping(user: string) {
     const owned = this.db.selectFrom('league.leagues as l').innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
-      .select(['l.id', 'l.name', 'l.time_zone', 'o.name as organization_name', 'o.id as organization_id', 'o.suspended_at', sql<string>`'owner'`.as('role')])
-      .where('o.owner_user_id', '=', user).where('l.archived_at', 'is', null).where('o.archived_at', 'is', null);
+      .select(['l.id', 'l.name', 'l.time_zone', 'o.name as organization_name', 'o.id as organization_id', 'o.suspended_at', sql<string>`case when o.owner_user_id = ${user} then 'owner' else 'admin' end`.as('role')])
+      .where(canManage(user, 'o.id', false)).where('l.archived_at', 'is', null).where('o.archived_at', 'is', null);
     const scored = this.db.selectFrom('league.league_members as m').innerJoin('league.leagues as l', 'l.id', 'm.league_id').innerJoin('league.organizations as o', 'o.id', 'l.organization_id')
       .select(['l.id', 'l.name', 'l.time_zone', 'o.name as organization_name', 'o.id as organization_id', 'o.suspended_at', 'm.role'])
-      .where('m.user_id', '=', user).where('l.archived_at', 'is', null).where('o.archived_at', 'is', null);
+      .where('m.user_id', '=', user).where(sql<boolean>`not ${canManage(user, 'o.id', false)}`).where('l.archived_at', 'is', null).where('o.archived_at', 'is', null);
     const accessible = await owned.union(scored).orderBy('name').execute();
     const suspended = new Set<string>();
     const leagues = accessible.flatMap(({ organization_id, suspended_at, ...league }) => {
@@ -188,7 +189,6 @@ export class ScorekeepersService {
       return [];
     });
     const roles = new Map(leagues.map(l => [l.id, l.role]));
-    for (const l of leagues) if (l.role === 'owner') roles.set(l.id, l.role);
     const suspendedCount = suspended.size;
     if (!leagues.length) return { leagues, games: [], suspendedCount };
     const zone = sql<string>`coalesce(l.time_zone, 'UTC')`;

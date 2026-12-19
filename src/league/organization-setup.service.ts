@@ -1,3 +1,4 @@
+import { canManage } from './organization-access';
 import { ConflictException, Injectable } from '@nestjs/common';
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { DatabaseService } from '../database/database.service';
@@ -18,7 +19,7 @@ export class OrganizationSetupService {
   private async organization(user: string, id: string, db: Database = this.db) {
     let query = db.selectFrom('league.organizations')
       .select(['id', 'name', 'suspended_at', 'archived_at as organization_archived_at', 'setup_started_at', 'setup_dismissed_at', 'setup_completed_at'])
-      .where('id', '=', id).where('owner_user_id', '=', user);
+      .where('id', '=', id).where(canManage(user, 'league.organizations.id', db.isTransaction));
     if (db.isTransaction) query = query.forUpdate();
     const { organization_archived_at, ...row } = requireActiveOrganization(await query.executeTakeFirst());
     ensureNotArchived(organization_archived_at);

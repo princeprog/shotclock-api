@@ -1,3 +1,4 @@
+import { StaffService, releaseManagement } from '../../league/staff.service';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import * as argon2 from 'argon2';
@@ -60,6 +61,7 @@ export class OwnershipService {
     private mailer: AuthMailer,
     private limits: RateLimitService,
     private scoring: ScorekeepersService,
+    private staff: StaffService,
   ) {}
   private get db() {
     return this.store.db;
@@ -190,7 +192,7 @@ export class OwnershipService {
   }
   async lookup(token: string) {
     const i = await this.db.selectFrom(table).selectAll().where('token_hash', '=', hash(token)).executeTakeFirst();
-    if (!i) return this.scoring.lookup(token);
+    if (!i) return (await this.staff.lookup(token)) ?? this.scoring.lookup(token);
     const user = await this.db.selectFrom('auth.users').select('id').where('email', '=', i.email).executeTakeFirst();
     return {
       type: i.type,
@@ -233,6 +235,7 @@ export class OwnershipService {
       }
       if (!user.emailVerified || user.email.toLowerCase() !== invitation.email)
         throw new ConflictException('Sign in with the verified invited email');
+      if (invitation.type === 'staff') return { body: await this.staff.accept(tx, token, user) };
       if (invitation.type === 'scorekeeper') {
         const accepted = await this.scoring.accept(user, token, tx);
         return { body: { ...accepted, type: 'scorekeeper' } };
@@ -262,6 +265,11 @@ export class OwnershipService {
           .set({ owner_user_id: user.id, updated_at: new Date() })
           .where('id', '=', org.id)
           .execute();
+        // Do not leave a redundant administrator grant behind if an admin becomes the owner.
+        await tx.deleteFrom('league.organization_members').where('organization_id', '=', org.id).where('user_id', '=', user.id).execute();
+        await tx.updateTable('league.organization_staff_invitations').set({ revoked_at: new Date() })
+          .where('organization_id', '=', org.id).where('accepted_at', 'is', null).where('revoked_at', 'is', null).execute();
+        await releaseManagement(tx, org.id, org.owner_user_id);
         organizationId = org.id;
       } else {
         const created = await tx
