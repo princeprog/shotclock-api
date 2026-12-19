@@ -127,7 +127,16 @@ export class LeagueService {
   }
   private async playerLock(id: string, db: Database) { await sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`.execute(db); }
   private async scheduleLock(leagueId: string, db: Database) { await sql`select pg_advisory_xact_lock(hashtextextended('shotclock:schedule:league:' || ${leagueId}, 0))`.execute(db); }
-  private requiresFork(user: string) { return sql<boolean>`exists (select 1 from league.organization_players op_other join league.organizations o_other on o_other.id = op_other.organization_id where op_other.player_id = p.id and not ${canManage(user, 'o_other.id', false)})`.as('requires_fork'); }
+  private requiresFork(user: string) {
+    // A shared record may be edited in place only by the owner of all linked organizations.
+    return sql<boolean>`exists (
+      select 1 from league.organization_players as op_other
+      join league.organizations as o_other on o_other.id = op_other.organization_id
+      where op_other.player_id = p.id
+      group by op_other.player_id
+      having count(*) > 1 and bool_or(o_other.owner_user_id <> ${user})
+    )`.as('requires_fork');
+  }
   private async divisionForSeason(season: string, id: string | undefined, db: Database = this.db) {
     let query = db.selectFrom('league.divisions').selectAll().where('season_id', '=', season);
     if (id) query = query.where('id', '=', id);
@@ -672,9 +681,9 @@ export class LeagueService {
     await this.playerLock(id, tx);
     // An edit changes every linked organization, even when one owner has several.
     const owned = await tx.selectFrom('league.organization_players as op').innerJoin('league.organizations as o', 'o.id', 'op.organization_id')
-      .select(['o.archived_at', 'o.suspended_at', 'op.processing_restricted_at']).where('op.player_id', '=', id).where(canManage(user))
+      .select(['o.owner_user_id', 'o.archived_at', 'o.suspended_at', 'op.processing_restricted_at']).where('op.player_id', '=', id).where(canManage(user))
       .orderBy('o.id').forShare('o').execute();
-    if (!owned.length) throw new NotFoundException();
+    if (!owned.length || (owned.length > 1 && owned.some((org) => org.owner_user_id !== user))) throw new NotFoundException();
     for (const org of owned) {
       if (org.processing_restricted_at) throw new ConflictException('This player is under a privacy restriction.');
       ensureOrganizationVisible(org.archived_at);

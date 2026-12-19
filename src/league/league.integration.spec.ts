@@ -1,3 +1,4 @@
+import { loginForLeague } from '../../test/league-login';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ databaseTests('league management against isolated PostgreSQL', () => {
     const password = 'correct-horse-battery-123';
     await request(app.getHttpServer()).post('/auth/register').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/verify-email').send({ token: emails.find((e) => e.email === email)!.token }).expect(200);
-    return `Bearer ${(await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200)).body.accessToken}`;
+    return `Bearer ${(await loginForLeague(app.getHttpServer(), { email, password })).body.accessToken}`;
   }
   it('enforces inclusive minimum and exclusive maximum ages across division and roster changes', async () => {
     const owner = await login();
@@ -157,6 +158,11 @@ databaseTests('league management against isolated PostgreSQL', () => {
     await patch(`/players/${player.id}`, { dateOfBirth: '2000-01-01' }).expect(404);
     await post(`/organizations/${org.id}/players/${player.id}/fork`, {}, other).expect(404);
     await post(`/organizations/${org.id}/players/${randomUUID()}/fork`).expect(404);
+    // An owner who also administers another organization must still fork a shared record.
+    await db.insertInto('league.organization_members').values({ organization_id: otherOrg.id, user_id: org.owner_user_id }).execute();
+    expect((await get(`/organizations/${org.id}/players`).expect(200)).body).toEqual([expect.objectContaining({ id: player.id, requires_fork: true })]);
+    await patch(`/players/${player.id}`, { dateOfBirth: '2000-01-01' }).expect(404);
+    await db.deleteFrom('league.organization_members').where('organization_id', '=', otherOrg.id).where('user_id', '=', org.owner_user_id).execute();
     const copy = (await post(`/organizations/${org.id}/players/${player.id}/fork`).expect(201)).body;
     expect(copy).toMatchObject({ first_name: 'Shared', last_name: 'Legacy', date_of_birth: null, position: 'center', requires_fork: false });
     expect(copy.id).not.toBe(player.id);
