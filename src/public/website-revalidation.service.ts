@@ -2,9 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../database/database.service';
 
-// Path prefixes under /league whose ID identifies one or more leagues. Rosters and players never appear publicly.
-type Resource = 'organizations' | 'leagues' | 'seasons' | 'divisions' | 'teams' | 'season-teams' | 'venues' | 'games';
-const RESOURCES = new Set<string>(['organizations', 'leagues', 'seasons', 'divisions', 'teams', 'season-teams', 'venues', 'games']);
+// Path prefixes under /league whose ID identifies one or more leagues. Player-bearing responses also bypass the site cache.
+type Resource = 'organizations' | 'leagues' | 'seasons' | 'divisions' | 'teams' | 'season-teams' | 'venues' | 'games' | 'consents';
+const RESOURCES = new Set<string>(['organizations', 'leagues', 'seasons', 'divisions', 'teams', 'season-teams', 'venues', 'games', 'consents']);
 // Schedule planning requests only compute previews and change nothing.
 const DIAGNOSTIC_ROUTE = /\/(preview|estimate|validate|suggest|calendar)$/;
 // Individual plays, clock changes and takeovers change nothing on the website until a live game finishes.
@@ -56,6 +56,7 @@ export class WebsiteRevalidationService {
       case 'teams': return (await db.selectFrom('league.teams').select('league_id').where('id', '=', id).execute()).map((row) => row.league_id);
       case 'season-teams': return (await db.selectFrom('league.season_teams').select('league_id').where('id', '=', id).execute()).map((row) => row.league_id);
       case 'venues': return (await db.selectFrom('league.venues').select('league_id').where('id', '=', id).execute()).map((row) => row.league_id);
+      case 'consents': return (await db.selectFrom('league.publication_consents').select('league_id').where('id', '=', id).execute()).map((row) => row.league_id);
       case 'games': return (await db.selectFrom('league.games as g').innerJoin('league.seasons as s', 's.id', 'g.season_id').select('s.league_id').where('g.id', '=', id).execute()).map((row) => row.league_id);
     }
   }
@@ -74,8 +75,8 @@ export class WebsiteRevalidationService {
     try {
       const leagueIds = await this.leagueIds(route.resource, route.id);
       return { leagueIds, slugs: await this.publishedSlugs(leagueIds) };
-    } catch (error) {
-      this.logger.warn(`Could not read leagues before a change: ${String(error)}`);
+    } catch {
+      this.logger.warn('Could not read leagues before a change');
       return null;
     }
   }
@@ -85,8 +86,8 @@ export class WebsiteRevalidationService {
     try {
       const tags = revalidationTags([...before.slugs, ...await this.publishedSlugs(before.leagueIds)]);
       if (tags.length) await this.send(tags);
-    } catch (error) {
-      this.logger.warn(`Website refresh failed: ${String(error)}`);
+    } catch {
+      this.logger.warn('Website refresh failed');
     }
   }
 

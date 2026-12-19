@@ -6,28 +6,13 @@ import { IsString, Matches } from 'class-validator';
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import { DatabaseService } from '../database/database.service';
-import { liveSnapshot } from '../league/live-snapshot';
+import { spectatorViews } from './player-publication';
+export { scoreboard } from './player-publication';
 
 const secret = () => randomBytes(32).toString('base64url');
 const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export class PairDto {
   @IsString() @Matches(/^[\w-]{43}$/) code!:string;
-}
-
-// Venue credentials authorize the scoreboard only, never rosters or the play history.
-// Team totals only. Timekeepers' consoles use this too, so it never carries player data.
-export function scoreboard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
-  const side = (t:typeof game.home) => ({name:t.name, score:t.score,teamFouls:t.teamFouls,inBonus:t.inBonus,timeouts:t.timeouts});
-  return {gameId:game.gameId,version:game.version,status:game.status,leagueName:game.leagueName,seasonName:game.seasonName,
-    period:game.period,format:game.format,finalScore:game.finalScore,home:side(game.home),away:side(game.away),
-    timing:game.timing ? {...game.timing,operator:null}:null};
-}
-
-// Venue displays add each player by jersey number only: no names, and players marked as not playing are left out.
-export function venueBoard(game: Awaited<ReturnType<typeof liveSnapshot>>) {
-  const board = scoreboard(game);
-  const players = (t:typeof game.home) => t.players.filter(p=>p.participation!=='dnp').map(p=>({jersey:p.jersey,points:p.points,fouls:p.fouls}));
-  return {...board, home:{...board.home, players:players(game.home)}, away:{...board.away, players:players(game.away)}};
 }
 
 @Injectable()
@@ -99,5 +84,5 @@ export class VenueService {
     await this.available(id);
     return grant.id;
   }
-  async board(id:string){return venueBoard(await liveSnapshot(this.db,id,false));}
+  async board(id:string){return (await spectatorViews(this.db, id)).board;}
 }

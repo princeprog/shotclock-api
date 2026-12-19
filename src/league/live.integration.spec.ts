@@ -207,9 +207,9 @@ databaseTests('live scoring against isolated PostgreSQL', () => {
     await pair().expect(404);
     const read=()=>request(server).get(api+'/scoreboard').set('Authorization','Bearer '+session);
     const board=(await read().expect(200)).body;
-    // Venue boards list players by jersey number with points and fouls only, never names.
-    expect(board.home.players.length).toBeGreaterThan(0);
-    expect(board.home.players.map((player: object) => Object.keys(player).sort())).toEqual(board.home.players.map(() => ['fouls', 'jersey', 'points']));
+    // Pairing grants access to the board, not permission to publish player data.
+    expect(board.home.players).toEqual([]);
+    expect(board.away.players).toEqual([]);
     expect(board).not.toHaveProperty('scorer');
     expect(board.timing.operator).toBeNull();
     await request(server).delete('/league'+url+'/displays/'+display.id).set('Authorization',owner.auth).expect(200);

@@ -1,5 +1,5 @@
 import { Body, Header, Post } from '@nestjs/common';
-import { PairDto, VenueService, venueBoard } from './venue.service';
+import { PairDto, VenueService } from './venue.service';
 import { Controller, Get, type MessageEvent, NotFoundException, Param, ParseUUIDPipe, Query, Req, Sse, UseGuards, type PipeTransform } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
@@ -34,10 +34,10 @@ export class PublicController {
   @Get('leagues/:league/seasons/:season/games') games(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: GamesQueryDto) { return this.publicData.games(league, season, query.division, query.team, query.view); }
   @Get('leagues/:league/seasons/:season/standings') standings(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: DivisionQueryDto) { return this.publicData.standings(league, season, query.division); }
   @Get('leagues/:league/seasons/:season/stats') stats(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: DivisionQueryDto) { return this.publicData.stats(league, season, query.division); }
-  @Get('leagues/:league/seasons/:season/stats/players') playerLeaders(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: DivisionQueryDto) { return this.publicData.playerLeaders(league, season, query.division); }
+  @Get('leagues/:league/seasons/:season/stats/players') @Header('Cache-Control', 'private, no-store') playerLeaders(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: DivisionQueryDto) { return this.publicData.playerLeaders(league, season, query.division); }
   @Get('leagues/:league/seasons/:season/teams') teams(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Query() query: DivisionQueryDto) { return this.publicData.teams(league, season, query.division); }
-  @Get('leagues/:league/seasons/:season/teams/:team') team(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Param('team', notFoundUuid) team: string) { return this.publicData.team(league, season, team); }
-  @Get('leagues/:league/seasons/:season/games/:game') game(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Param('game', notFoundUuid) game: string) { return this.publicData.game(league, season, game); }
+  @Get('leagues/:league/seasons/:season/teams/:team') @Header('Cache-Control', 'private, no-store') team(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Param('team', notFoundUuid) team: string) { return this.publicData.team(league, season, team); }
+  @Get('leagues/:league/seasons/:season/games/:game') @Header('Cache-Control', 'private, no-store') game(@Param('league', SlugPipe) league: string, @Param('season', SlugPipe) season: string, @Param('game', notFoundUuid) game: string) { return this.publicData.game(league, season, game); }
   @Post('games/:id/pair') @Header('Cache-Control','no-store')
   pair(@Param('id',notFoundUuid) id:string,@Body() dto:PairDto){ return this.venue.pair(id,dto.code); }
 
@@ -55,7 +55,7 @@ export class PublicController {
     const site=this.limits.isSite(req.get('x-shotclock-site-key'));
     const check=async()=>this.checkBoard(id,req);
     return from(check()).pipe(switchMap(()=>this.liveStream.stream(id,site?'site':'ip:'+clientIp(req,this.gateway),
-      site?STREAMS_FOR_SITE:STREAMS_PER_CLIENT,check,venueBoard)));
+      site?STREAMS_FOR_SITE:STREAMS_PER_CLIENT,check,'board')));
   }
   // Server-Sent Events: the game's state now and after every change while it is live.
   @Sse('games/:id/live') live(@Param('id', notFoundUuid) id: string, @Req() req: Request): Observable<MessageEvent> {

@@ -10,7 +10,7 @@ import { DatabaseService } from '../database/database.service';
 const databaseTests = process.env.AUTH_TEST_DB === '1' && /^shotclock_auth_dev_test_[a-f0-9]+$/.test(process.env.DB_NAME ?? '') ? describe : describe.skip;
 
 // Reads Server-Sent Events until one snapshot matches.
-async function nextSnapshot(reader: ReadableStreamDefaultReader<Uint8Array>, buffer: { text: string }, match: (data: { home: { score: number } }) => boolean) {
+async function nextSnapshot(reader: ReadableStreamDefaultReader<Uint8Array>, buffer: { text: string }, match: (data: { home: { score: number; players: unknown[] } }) => boolean) {
   const decoder = new TextDecoder();
   for (;;) {
     const events = buffer.text.split('\n\n');
@@ -70,26 +70,81 @@ databaseTests('public live games against isolated PostgreSQL', () => {
     await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/games/${game.id}`).expect(404);
     await request(app.getHttpServer()).patch(`/league/leagues/${league.id}/publication`).set('Authorization', auth).send({ published: true, slug }).expect(200);
     const detail = (await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/games/${game.id}`).expect(200)).body;
-    expect(detail.game).toMatchObject({ status: 'live', scorer: null, home: { name: 'Rays', score: 0, players: [expect.objectContaining({ name: 'Lia Santos', jersey: 9 })] } });
+    expect(detail.game).toMatchObject({ status: 'live', scorer: null, home: { name: 'Rays', score: 0, players: [] } });
     const listed = (await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/games?view=upcoming`).expect(200)).body.games;
     expect(listed).toEqual([expect.objectContaining({ id: game.id, status: 'live' })]);
 
+    const db = app.get(DatabaseService).db;
+    const root = `/public/leagues/${slug}/seasons/${season.slug}`;
+    const consent = (approvedFields: string[]) => post(`/seasons/${season.id}/consents`, {
+      playerId: player.id, approvedFields, evidenceReference: 'TEST-913', authority: 'adult',
+      consentDate: '2025-01-01', expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }).expect(201);
+    const withdraw = (id: string) => request(app.getHttpServer()).delete('/league/consents/' + id)
+      .set('Authorization', auth).expect(200);
     const abort = new AbortController();
-    const response = await fetch(`${base}/public/games/${game.id}/live`, { signal: abort.signal });
-    expect(response.headers.get('content-type')).toContain('text/event-stream');
-    const reader = response.body!.getReader();
-    const buffer = { text: '' };
-    expect((await nextSnapshot(reader, buffer, () => true)).home.score).toBe(0);
-    await post(`/games/${game.id}/live/events`, { deviceId, events: [{ id: randomUUID(), kind: 'points', points: 3, seasonTeamId: rays.id, rosterId: roster.id, period: 1, clockMs: 500000, recordedAt: new Date().toISOString() }] }).expect(201);
-    expect((await nextSnapshot(reader, buffer, (data) => data.home.score === 3)).home.score).toBe(3);
-    abort.abort();
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(12_000)]);
+    const connect = async (suffix: string) => {
+      const response = await fetch(`${base}/public/games/${game.id}/${suffix}`, { signal });
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      const reader = response.body!.getReader();
+      const buffer = { text: '' };
+      return (match: Parameters<typeof nextSnapshot>[2]) => nextSnapshot(reader, buffer, match);
+    };
+    try {
+      const live = await connect('live');
+      const board = await connect('scoreboard/stream');
+      expect((await live(() => true)).home.players).toEqual([]);
+      expect((await board(() => true)).home.players).toEqual([]);
+      const eventId = randomUUID();
+      await post(`/games/${game.id}/live/events`, { deviceId, events: [{ id: eventId, kind: 'points', points: 3, seasonTeamId: rays.id, rosterId: roster.id, period: 1, clockMs: 500000, recordedAt: new Date().toISOString() }] }).expect(201);
+      const anonymous = await live(data => data.home.score === 3);
+      expect(anonymous.plays).toMatchObject([{ player: null, rosterId: null, points: 3 }]);
+      for (const value of [eventId, player.id, roster.id, 'Lia Santos']) expect(JSON.stringify(anonymous)).not.toContain(value);
+      expect((await board(data => data.home.score === 3)).home.players).toEqual([]);
+
+      const grant = (await consent(['name', 'stats', 'jersey', 'plays'])).body;
+      const published = await live(data => data.home.players.length === 1);
+      expect(published.plays[0].player).toBe('Lia Santos');
+      expect(published.home.players[0]).toMatchObject({ name: 'Lia Santos', jersey: 9, points: 3 });
+      expect(JSON.stringify(published)).not.toContain('TEST-913');
+      expect((await board(data => data.home.players.length === 1)).home.players).toEqual([{ jersey: 9, points: 3, fouls: 0 }]);
+
+      await withdraw(grant.id);
+      const redacted = await live(data => !data.home.players.length);
+      expect(redacted.version).toBe(published.version);
+      expect(redacted.home.score).toBe(3);
+      expect(redacted.plays[0].player).toBeNull();
+      expect((await board(data => !data.home.players.length)).home.score).toBe(3);
+
+      // No notification and no play: expiry must clear both connected displays.
+      const temporary = (await consent(['name', 'stats', 'jersey'])).body;
+      expect((await live(data => !!data.home.players.length)).plays[0].player).toBeNull();
+      await board(data => !!data.home.players.length);
+      await db.updateTable('league.publication_consents').set({ expires_at: new Date(Date.now() + 250) }).where('id', '=', temporary.id).execute();
+      expect((await live(data => !data.home.players.length)).home.score).toBe(3);
+      expect((await board(data => !data.home.players.length)).home.score).toBe(3);
+    } finally { abort.abort(); }
+    await consent(['name', 'stats']);
     expect((await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/games?view=upcoming`).expect(200)).body.games[0].home.score).toBe(3);
 
     for (let period = 1; period < 4; period += 1) await post(`/games/${game.id}/live/period`, { deviceId }).expect(201);
     await post(`/games/${game.id}/live/finish`, { deviceId }).expect(201);
+    const finalGame = async () => (await request(app.getHttpServer()).get(root + '/games/' + game.id).expect(200)).body.game;
+    expect((await finalGame()).bestPlayer).toMatchObject({ name: 'Lia Santos', jersey: null });
     const leaders = (await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/stats/players`).expect(200)).body;
-    expect(leaders.players).toEqual([expect.objectContaining({ player: { rosterId: roster.id, name: 'Lia Santos', jersey: 9 }, team: expect.objectContaining({ id: rays.id, name: 'Rays' }), games: 1, perGame: expect.objectContaining({ points: 3 }) })]);
+    expect(leaders.players).toEqual([expect.objectContaining({ player: { rosterId: roster.id, name: 'Lia Santos', jersey: null }, team: expect.objectContaining({ id: rays.id, name: 'Rays' }), games: 1, perGame: expect.objectContaining({ points: 3 }) })]);
     expect((await request(app.getHttpServer()).get(`/public/leagues/${slug}/seasons/${season.slug}/teams/${rays.id}`).expect(200)).body.players[0].totals.points).toBe(3);
-  });
+    await db.updateTable('league.organization_players').set({ processing_restricted_at: new Date() })
+      .where('organization_id', '=', org.id).where('player_id', '=', player.id).execute();
+    const restricted = await finalGame();
+    expect(restricted.bestPlayer).toBeNull();
+    expect(restricted.home).toMatchObject({ score: 3, players: [] });
+    expect(JSON.stringify(restricted)).not.toContain(roster.id);
+    for (const path of ['/stats/players', '/teams/' + rays.id]) {
+      const response = await request(app.getHttpServer()).get(root + path).expect(200).expect('Cache-Control', /no-store/);
+      expect(response.body.players).toEqual([]);
+    }
+  }, 20_000);
 });
 
