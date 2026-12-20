@@ -86,6 +86,35 @@ export interface AuthErrorEvents {
   status: number | null;
 }
 
+export interface AuthFeedback {
+  awaiting_operator: Generated<boolean>;
+  closed_at: Timestamp | null;
+  context: Generated<Json>;
+  created_at: Generated<Timestamp>;
+  details: string;
+  id: Generated<string>;
+  impact: string | null;
+  kind: string;
+  organization_id: string | null;
+  priority: string | null;
+  status: Generated<string>;
+  submitter_id: string | null;
+  summary: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface AuthFeedbackEvents {
+  admin_id: string | null;
+  author: string;
+  body: string | null;
+  created_at: Generated<Timestamp>;
+  feedback_id: string;
+  id: Generated<Int8>;
+  kind: string;
+  priority: string | null;
+  status: string | null;
+}
+
 export interface AuthLegalAcceptances {
   accepted_at: Generated<Timestamp>;
   notice_version: string;
@@ -582,6 +611,8 @@ export interface DB {
   "auth.admin_activity_logs": AuthAdminActivityLogs;
   "auth.admin_sessions": AuthAdminSessions;
   "auth.error_events": AuthErrorEvents;
+  "auth.feedback": AuthFeedback;
+  "auth.feedback_events": AuthFeedbackEvents;
   "auth.legal_acceptances": AuthLegalAcceptances;
   "auth.privacy_request_events": AuthPrivacyRequestEvents;
   "auth.privacy_requests": AuthPrivacyRequests;

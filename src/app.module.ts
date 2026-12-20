@@ -20,6 +20,7 @@ import { PublicModule } from './public/public.module';
 import { PublicController } from './public/public.controller';
 import { RequestScopeMiddleware } from './common/request-scope';
 import { MonitoringModule } from './monitoring/monitoring.module';
+import { SupportModule } from './support/support.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
     PrivacyModule,
     PublicModule,
     MonitoringModule,
+    SupportModule,
   ],
   controllers: [AppController],
   providers: [AppService],
