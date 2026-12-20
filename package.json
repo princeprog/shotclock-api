@@ -9,6 +9,8 @@
     "admin:create": "node --require ./scripts/load-db-env.cjs --require ts-node/register/transpile-only scripts/admin.ts create",
     "admin:reset": "node --require ./scripts/load-db-env.cjs --require ts-node/register/transpile-only scripts/admin.ts reset",
     "build": "nest build",
+    "db:backup": "node scripts/db-backup.cjs",
+    "db:restore-check": "node scripts/db-restore-check.cjs",
     "deploy": "nest deploy",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
