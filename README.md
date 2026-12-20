@@ -115,3 +115,13 @@ Owners choose **Leagues → Game officials** to invite an email address, replace
 The statistician records team timeouts and advances periods with read-only clocks. The timekeeper handles the game, shot and timeout clocks, possession and buzzer. The timekeeper waits for a timed game to start and receives scoreboard data without players, statistics or event history.
 
 The API enforces duties on reads and writes. Revocation releases affected devices and invalidates their clock commands in the membership transaction. See [live scoring](../docs/features/live-scoring.md).
+
+## Health checks and error monitoring
+
+`GET /health` answers `{ "status": "ok" }` while the process runs. `GET /health/ready` also runs a database query with a two-second limit and returns 503 when PostgreSQL is unavailable. Point the uptime monitor and load balancer at `/health/ready`. Neither endpoint requires a session or reveals versions.
+
+A global exception filter (`src/monitoring/`) leaves 4xx responses, including rate limits, unchanged. A 5xx response or unexpected failure returns `{ statusCode, message, reference }`, writes a sanitized log line with the same `ERR-XXXXXXXX` reference and adds the failure to an error group in `auth.error_events`. Groups are keyed by source, error name, route template and normalized message. Email addresses, long numbers and token-like strings are removed before logging or storage. Request bodies, query strings and headers are never recorded. Signed-in organizer users report page errors through `POST /support/errors`, limited to 30 per hour per account.
+
+Super Admin lists groups at `GET /admin/errors` (filters: `status` open, resolved or all; `source`; `reference`), resolves them with `POST /admin/errors/:id/resolve` and reads `GET /admin/system`. A resolved group that happens again reopens. Set `ERROR_ALERT_EMAIL` to email the operator when a new group appears or a resolved one returns. Alerts are limited to one per new group per hour and twenty per hour overall. If errors cannot be saved, one alert is sent per 30 minutes. `ADMIN_PORTAL_URL` adds a Super Admin link to alerts, and `SHOTCLOCK_RELEASE` labels the running build on the System page.
+
+Migration `1797758648472_error_monitoring` creates `auth.error_events`. Grant the runtime role SELECT, INSERT and UPDATE on it. The System page reads the latest applied migration from `kysely_migration` when the runtime role has SELECT on that table and shows it as unknown otherwise. Rolling back discards the error groups.

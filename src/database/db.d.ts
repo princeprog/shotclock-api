@@ -70,6 +70,22 @@ export interface AuthAdminSessions {
   token_hash: string;
 }
 
+export interface AuthErrorEvents {
+  count: Generated<number>;
+  fingerprint: string;
+  first_seen_at: Generated<Timestamp>;
+  id: Generated<string>;
+  last_seen_at: Generated<Timestamp>;
+  message: string;
+  name: string;
+  resolved_at: Timestamp | null;
+  resolved_by: string | null;
+  route: string;
+  source: string;
+  stack: string | null;
+  status: number | null;
+}
+
 export interface AuthLegalAcceptances {
   accepted_at: Generated<Timestamp>;
   notice_version: string;
@@ -565,6 +581,7 @@ export interface DB {
   "auth.admin_accounts": AuthAdminAccounts;
   "auth.admin_activity_logs": AuthAdminActivityLogs;
   "auth.admin_sessions": AuthAdminSessions;
+  "auth.error_events": AuthErrorEvents;
   "auth.legal_acceptances": AuthLegalAcceptances;
   "auth.privacy_request_events": AuthPrivacyRequestEvents;
   "auth.privacy_requests": AuthPrivacyRequests;

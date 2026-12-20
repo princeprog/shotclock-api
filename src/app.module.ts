@@ -19,6 +19,7 @@ import { LeagueController } from './league/league.controller';
 import { PublicModule } from './public/public.module';
 import { PublicController } from './public/public.controller';
 import { RequestScopeMiddleware } from './common/request-scope';
+import { MonitoringModule } from './monitoring/monitoring.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { RequestScopeMiddleware } from './common/request-scope';
     ConsentModule,
     PrivacyModule,
     PublicModule,
+    MonitoringModule,
   ],
   controllers: [AppController],
   providers: [AppService],
