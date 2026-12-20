@@ -127,7 +127,7 @@ const isolated =
     expect(email.subject).toBe(`Shotclock replied to your feedback (${reference})`);
     expect(email.text).toContain('Status: Planned');
     expect(email.text).toContain(reply);
-    expect(email.text).toMatch(/\/feedback$/);
+    expect(email.text).toMatch(/\/feedback#your-feedback$/);
     mine = (await history(owner)).items.find((item: { id: string }) => item.id === id);
     expect(mine.events.map((event: { kind: string; status: string | null; body: string | null }) => [event.kind, event.status, event.body])).toEqual([
       ['change', 'planned', null],

@@ -270,7 +270,7 @@ export class FeedbackService {
         'Status: ' + statusLabels[row.status as FeedbackStatus],
         ...(input.reply ? ['', input.reply] : []),
         '',
-        'See the full conversation in Shotclock: ' + this.organizer + '/feedback',
+        'See the full conversation in Shotclock: ' + this.organizer + '/feedback#your-feedback',
       ].join('\n'));
     }
     return { ...row, reference: feedbackReference(id) };
