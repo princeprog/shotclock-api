@@ -17,7 +17,13 @@ All admin paths below begin with `/admin`. Requests use JSON. Send the opaque se
 | POST auth/logout or auth/sign-out-others | Revoke this session or all others. |
 | POST auth/change-password | currentPassword and newPassword. Other sessions expire. |
 | POST auth/reauthenticate | password. Confirms the current session. |
-| GET dashboard | Organization, user, invitation, league and active season counts plus recent lists. |
+| GET dashboard | Organization, user, invitation, league and active season counts, feedback awaiting a reply and open error groups, plus recent lists. |
+| GET feedback | Views awaiting (default), open, closed or all; filters kind, priority (or none), organizationId and an FB- reference. Most urgent first. |
+| GET feedback/:id | Message, context, sender and the full timeline including private notes. |
+| POST feedback/:id/update | Any of status, priority, reply and note. A reply or status change answers and emails the sender. Audited. |
+| GET errors | Error groups. Filters status (open, resolved or all), source (api or organizer) and an ERR- reference. |
+| POST errors/:id/resolve | Mark a group resolved. It reopens if the error happens again. Audited. |
+| GET system | Database health and latency, latest migration, uptime, release and open error count. |
 | GET organizations | Filter by status, sort by name or createdAt, order asc or desc. |
 | GET organizations/:id | Organization, owner, lifecycle and totals. |
 | GET organizations/:id/leagues or organizations/:id/access | League summaries or owner, pending transfer and scorekeeper groups. |
