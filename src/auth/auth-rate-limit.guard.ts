@@ -18,7 +18,9 @@ export class AuthRateLimitGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<Request>();
-    const route = req.path;
+    // Keyed by handler, not path: routing ignores letter case and a trailing slash, so path variants would each
+    // get a fresh budget.
+    const route = `${context.getClass().name}.${context.getHandler().name}`;
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     await this.limits.enforce(`ip:${route}:${clientIp(req, this.gateway)}`, this.ipLimit, WINDOW_SECONDS);
     if (email) await this.limits.enforce(`account:${route}:${email}`, 10, WINDOW_SECONDS);

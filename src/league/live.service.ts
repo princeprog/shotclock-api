@@ -326,6 +326,11 @@ export class LiveService {
   async nextPeriod(user: string, gameId: string, deviceId: string, dto: PeriodDto = {deviceId}) { await this.db.transaction().execute(async (tx) => {
     await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
+    if (dto.period !== undefined && dto.period !== state.period) {
+      // The period already ended: this repeats a request whose response was lost, so return the current game.
+      if (dto.period + 1 === state.period) return;
+      throw new ConflictException('The period changed. Check the current scoreboard.');
+    }
     checkPeriod(state,dto);
     await endPeriodTimeout(tx, state);
     if(state.timing_mode==='both') await tx.updateTable('league.game_shot_clocks').set({remaining_ms:sql`full_seconds * 1000`,running_since:null,visible:true}).where('game_id','=',gameId).execute();

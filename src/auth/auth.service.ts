@@ -116,13 +116,26 @@ export class AuthService {
       // may predate another transaction that just rotated this token.
       const current = await tx.selectFrom('auth.refresh_tokens').select('used_at')
         .where('token_hash', '=', hash(refreshToken)).executeTakeFirstOrThrow();
-      if (current.used_at) {
-        await tx.updateTable('auth.sessions').set({ revoked_at: new Date() }).where('id', '=', session.id).execute();
-        return null; // Commit revocation before throwing outside the transaction.
-      }
       const now = new Date();
-      if (session.revoked_at || session.idle_expires_at <= now || session.absolute_expires_at <= now) return null;
-      await tx.updateTable('auth.refresh_tokens').set({ used_at: now }).where('token_hash', '=', hash(refreshToken)).execute();
+      const active = !session.revoked_at && session.idle_expires_at > now && session.absolute_expires_at > now;
+      if (current.used_at) {
+        // A response lost on the way to the browser leaves it holding the token it just spent. Within a minute,
+        // and only while the token issued in its place has never been used, the retry replaces that token.
+        const undelivered = active ? (await sql<{ token_hash: string }>`SELECT r.token_hash FROM auth.refresh_tokens t
+          JOIN auth.refresh_tokens r ON r.session_id = t.session_id AND r.created_at = t.used_at AND r.used_at IS NULL
+          WHERE t.token_hash = ${hash(refreshToken)} AND t.used_at > now() - interval '1 minute'`.execute(tx)).rows : [];
+        if (undelivered.length !== 1) {
+          await tx.updateTable('auth.sessions').set({ revoked_at: new Date() }).where('id', '=', session.id).execute();
+          return null; // Commit revocation before throwing outside the transaction.
+        }
+        // Spent rather than deleted: if it was in fact delivered, presenting it after a minute, or after the chain
+        // has moved past it, still counts as reuse and revokes the session.
+        await tx.updateTable('auth.refresh_tokens').set({ used_at: sql<Date>`now()` }).where('token_hash', '=', undelivered[0].token_hash).execute();
+      } else {
+        if (!active) return null;
+        // The transaction time is also the replacement's created_at, which is how a retry finds it.
+        await tx.updateTable('auth.refresh_tokens').set({ used_at: sql<Date>`now()` }).where('token_hash', '=', hash(refreshToken)).execute();
+      }
       await tx.insertInto('auth.refresh_tokens').values({ token_hash: hash(newToken), session_id: session.id }).execute();
       await tx.updateTable('auth.sessions').set({
         idle_expires_at: new Date(Math.min(now.getTime() + 7 * DAY, session.absolute_expires_at.getTime())),

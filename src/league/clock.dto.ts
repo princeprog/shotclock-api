@@ -5,6 +5,8 @@ import { actions, type Action } from './timers';
 export class PeriodDto extends LiveDeviceDto {
   @IsOptional() @IsInt() @Min(0) revision?: number;
   @IsOptional() @IsBoolean() early?: boolean;
+  // The period the device is ending, so a retry after a lost response cannot end the next one too.
+  @IsOptional() @IsInt() @Min(1) @Max(20) period?: number;
 }
 export class ControlDto extends LiveDeviceDto {
   @IsInt() @Min(1) epoch!: number;

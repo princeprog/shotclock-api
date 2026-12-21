@@ -14,7 +14,9 @@ export class AuthController {
   @Post('login') @HttpCode(200) @UseGuards(AuthRateLimitGuard)
   login(@Body() body: LoginDto) { return this.auth.login(body.email, body.password); }
 
-  @Post('refresh') @HttpCode(200) @UseGuards(AuthRateLimitGuard)
+  // Not limited per address: refresh tokens cannot be guessed, and requests that all arrive from the web gateway
+  // would share one budget, letting anyone block every official's refresh.
+  @Post('refresh') @HttpCode(200)
   refresh(@Body() body: RefreshDto) { return this.auth.refresh(body.refreshToken); }
 
   @Post('logout') @HttpCode(204)

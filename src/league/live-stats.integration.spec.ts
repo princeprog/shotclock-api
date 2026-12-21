@@ -203,6 +203,16 @@ databaseTests('participation and audited corrections', () => {
     expect(undo.body.home.teamFouls).toBe(1);
   });
 
+  it('treats a repeated period end as done instead of ending the next period', async () => {
+    const ended = await post(`${path}/period`, { deviceId: device, period: 1 }).expect(201);
+    expect(ended.body.period).toBe(2);
+    const retried = await post(`${path}/period`, { deviceId: device, period: 1 }).expect(201);
+    expect(retried.body.period).toBe(2);
+    await post(`${path}/period`, { deviceId: device, period: 4 }).expect(409);
+    const next = await post(`${path}/period`, { deviceId: device, period: 2 }).expect(201);
+    expect(next.body.period).toBe(3);
+  });
+
   it('saves zero-stat appearances and excludes DNP, without inventing participation for unmarked players', async () => {
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][1], status: 'played' }).expect(201);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][2], status: 'dnp' }).expect(201);
