@@ -61,7 +61,11 @@ Passwords use Argon2id; database rows store only SHA-256 hashes of random refres
 
 ## Rate limiting and gateway deployment
 
-Authentication POSTs other than logout have database-backed fixed windows of 15 minutes: 100 requests per peer per route by default (`AUTH_RATE_LIMIT_IP` changes this) and 10 per normalized email per route when supplied. Failure returns 429. Logout is not application-rate-limited so an attack cannot prevent explicit revocation; protect it and all endpoints with network-level abuse controls. The database is required for authentication and throttling.
+Authentication POSTs other than logout and refresh have database-backed fixed windows of 15 minutes: 100 requests per peer per route by default (`AUTH_RATE_LIMIT_IP` changes this) and 10 per normalized email per route when supplied. Routes are counted by handler, so letter-case and trailing-slash variants of a path share one budget. Failure returns 429. Logout is not application-rate-limited so an attack cannot prevent explicit revocation. Refresh is not limited per peer: its tokens cannot be guessed, and a budget shared by everyone behind a gateway would let one client block every refresh. Protect these and all endpoints with network-level abuse controls. The database is required for authentication and throttling.
+
+A refresh token presented again within a minute of being spent, while the token issued in its place has never been used, is treated as a retry after a lost response: it spends that undelivered token and issues new ones. Any other reuse revokes the session.
+
+Every `/admin` route also requires `X-Admin-Gateway-Secret` to match `ADMIN_GATEWAY_SECRET` (at least 32 bytes), which only the Super Admin portal sends, so operator sign-in is not exposed if the API is reachable from the internet. The API refuses to start in production without it and returns 403 to requests without it.
 
 By default, the API uses the socket peer and ignores `X-Forwarded-For` and all client-supplied IP headers. A server-to-server Next gateway shares one peer address for all visitors; without attestation its aggregate per-route limit applies to the entire gateway and must be sized appropriately, with independent trusted-ingress abuse protection.
 
@@ -86,18 +90,19 @@ ALTER DEFAULT PRIVILEGES FOR ROLE shotclock_owner IN SCHEMA auth, league GRANT S
 
 ### Production checklist
 
-- Set `AUTH_GATEWAY_SECRET` and `AUTH_TRUSTED_GATEWAY_IPS` here and the matching web gateway settings, so rate limits apply per client instead of to everyone behind the gateway.
-- Keep the API on a private network that only the web app can reach.
+- Set `NODE_ENV=production`: the database TLS, mail TLS and HTTPS checks only apply then.
+- Set `AUTH_GATEWAY_SECRET` and `AUTH_TRUSTED_GATEWAY_IPS` (the organizer and Super Admin server addresses) here and the matching gateway settings, so rate limits apply per client instead of to everyone behind a gateway. The API logs a warning at startup in production without them.
+- Set `ADMIN_GATEWAY_SECRET` here and in Super Admin.
+- Set `ENABLE_GAME_TIMING=true` if the league uses game clocks or venue displays.
+- Keep the API on a private network that only the web app, website and Super Admin can reach. If an uptime monitor needs it, expose only `/health` and `/health/ready`.
 - Use HTTPS origins for `FRONTEND_URL` and `CORS_ORIGINS`, and `DB_SSL=verify-full`.
-- CI fails on high or critical `pnpm audit` findings; CodeQL, gitleaks and Dependabot run on GitHub.
+- CI fails on high or critical `pnpm audit` findings in a separate job; CodeQL, gitleaks and Dependabot run on GitHub.
 
-### Statistics-only live scoring
+### Live scoring and game clocks
 
-Game and shot clocks and the clock-operator role are retired. Start accepts deviceId, periodCount, periodMinutes, overtimeMinutes and bonusFouls; clock/table settings are rejected. Clock, clock/claim, shot-clock, table and heartbeat POST routes no longer exist. Snapshots return null clock, shotClock and table compatibility fields.
+Statistics only is the default. Game and shot clocks, the clock-operator role and venue displays need `ENABLE_GAME_TIMING=true` on every API instance, as described at the top of this file; without it, timed starts and display creation are refused and nothing is logged. `POST .../live/period` accepts the period being ended as `period`: a repeat of a request that already ended it returns the current game instead of ending the next period, and any other mismatch returns 409.
 
-Scorers manage periods manually; legacy running clocks never prevent period advancement or finishing. New plays may omit clockMs or send null. Historical event times remain available. Existing timing schema and migrations are retained without destructive changes for rollback. Deploy the admin app, API and public website together; a rollback to clock operation requires checking venue time first.
-
-Verify with `node scripts/test-live-stats.cjs`: it provisions and cleans up an isolated database, exercises migration up/down/up, and tests statistics, corrections, retired routes and legacy live games.
+Verify with `node scripts/test-live-stats.cjs`: it provisions and cleans up an isolated database, runs migrations up, down and up, and runs the live scoring integration suites.
 
 ## League official roles
 
