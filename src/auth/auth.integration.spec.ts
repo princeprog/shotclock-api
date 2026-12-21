@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { createHash, randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import { AppModule } from '../app.module';
 import { AuthMailer } from './auth-mailer.service';
 import { DatabaseService } from '../database/database.service';
@@ -65,22 +66,52 @@ describeDatabase('authentication against isolated PostgreSQL', () => {
     expect(me.body.user.emailVerified).toBe(true);
     const rotated = await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: created.refreshToken }).expect(200);
     expect(rotated.body.refreshToken).not.toBe(created.refreshToken);
+    const next = await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(200);
+    // Its replacement has been used, so presenting the first token again is reuse.
     await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: created.refreshToken }).expect(401);
-    await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(401);
-    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${rotated.body.accessToken}`).expect(401);
+    await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: next.body.refreshToken }).expect(401);
+    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${next.body.accessToken}`).expect(401);
     const login = await request(app.getHttpServer()).post('/auth/login').send({ email, password }).expect(200);
     await request(app.getHttpServer()).post('/auth/logout').send({ refreshToken: login.body.refreshToken }).expect(204);
     await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${login.body.accessToken}`).expect(401);
   });
 
-  it('serializes simultaneous refreshes and revokes the winning session on replay', async () => {
+  it('serializes simultaneous refreshes and revokes the session on a replay once it has moved on', async () => {
     const created = await registerAndLogin(newEmail());
-    const send = () => request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: created.refreshToken });
-    const results = await Promise.all([send(), send()]);
-    expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
-    const winner = results.find((r) => r.status === 200)!;
-    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${winner.body.accessToken}`).expect(401);
-    await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: winner.body.refreshToken }).expect(401);
+    const refresh = (refreshToken: string) => request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken });
+    const results = await Promise.all([refresh(created.refreshToken), refresh(created.refreshToken)]);
+    // The later request counts as a retry of the earlier one and replaces the token that one issued.
+    expect(results.map((r) => r.status)).toEqual([200, 200]);
+    const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+    const spent = await db.db.selectFrom('auth.refresh_tokens').select('token_hash').where('used_at', 'is not', null)
+      .where('token_hash', 'in', results.map((r) => hashOf(r.body.refreshToken))).execute();
+    expect(spent).toHaveLength(1);
+    const live = results.find((r) => hashOf(r.body.refreshToken) !== spent[0].token_hash)!;
+    const next = (await refresh(live.body.refreshToken).expect(200)).body;
+    // The first token's replacement has been used, so presenting it now is reuse.
+    await refresh(created.refreshToken).expect(401);
+    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${next.accessToken}`).expect(401);
+    await refresh(next.refreshToken).expect(401);
+  });
+
+  it('honours one retry of a refresh whose response was lost, within a minute', async () => {
+    const refresh = (refreshToken: string) => request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken });
+    const created = await registerAndLogin(newEmail());
+    const lost = (await refresh(created.refreshToken).expect(200)).body;
+    const retried = (await refresh(created.refreshToken).expect(200)).body;
+    expect(retried.refreshToken).not.toBe(lost.refreshToken);
+    await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${retried.accessToken}`).expect(200);
+    // The retry spent the undelivered token, so a further retry is reuse.
+    await refresh(created.refreshToken).expect(401);
+    await refresh(retried.refreshToken).expect(401);
+
+    const late = await registerAndLogin(newEmail());
+    await refresh(late.refreshToken).expect(200);
+    const { sid } = JSON.parse(Buffer.from(late.accessToken.split('.')[1], 'base64url').toString());
+    await db.db.updateTable('auth.refresh_tokens')
+      .set({ created_at: sql`created_at - interval '2 minutes'`, used_at: sql`used_at - interval '2 minutes'` })
+      .where('session_id', '=', sid).execute();
+    await refresh(late.refreshToken).expect(401);
   });
 
   it('uses generic recovery responses, resets once, and invalidates sessions', async () => {
