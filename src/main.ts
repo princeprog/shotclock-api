@@ -1,6 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 
@@ -19,6 +19,10 @@ async function bootstrap() {
     }
   }
   app.enableCors({ origin: origins, credentials: false });
+  if (process.env.NODE_ENV === 'production' && !process.env.AUTH_GATEWAY_SECRET) {
+    Logger.warn('AUTH_GATEWAY_SECRET and AUTH_TRUSTED_GATEWAY_IPS are not set, so sign-in limits count everyone ' +
+      'behind each gateway together and one client can block sign-in for all. See the production checklist.', 'Bootstrap');
+  }
   await app.listen(process.env.PORT ?? 3001);
 }
 bootstrap();

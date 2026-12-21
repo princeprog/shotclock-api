@@ -6,7 +6,9 @@ import { PrivacyModule } from './privacy/privacy.module';
 import { PrivacyController } from './privacy/privacy.controller';
 import { StaffController } from './league/staff.controller';
 import { Module, type MiddlewareConsumer, type NestModule } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { AdminModule } from './admin/admin.module';
+import { AdminGatewayGuard } from './admin/admin-gateway.guard';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule } from '@nestjs/config';
@@ -35,7 +37,7 @@ import { SupportModule } from './support/support.module';
     SupportModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [AppService, { provide: APP_GUARD, useClass: AdminGatewayGuard }],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) { consumer.apply(RequestScopeMiddleware).forRoutes(AppController, AuthController, RosterImportController, ReportsController, LeagueController, LiveController, ScorekeepersController, StaffController, ConsentController, PrivacyController, PublicController); }
