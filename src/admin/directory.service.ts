@@ -56,7 +56,9 @@ export class DirectoryService {
    (select count(*)::int from league.organization_invitations where ${invitationStatus}='pending') as "pendingInvitations",
    (select count(*)::int from league.leagues) as "totalLeagues",
    (select count(*)::int from league.seasons s join league.leagues l on l.id=s.league_id join league.organizations o on o.id=l.organization_id
-    where s.status='active' and s.archived_at is null and l.archived_at is null and o.archived_at is null and o.suspended_at is null) as "activeSeasons"
+    where s.status='active' and s.archived_at is null and l.archived_at is null and o.archived_at is null and o.suspended_at is null) as "activeSeasons",
+   (select count(*)::int from auth.feedback where awaiting_operator and closed_at is null) as "feedbackAwaiting",
+   (select count(*)::int from auth.error_events where resolved_at is null) as "openErrors"
    from league.organizations`.execute(this.db),
       this.organizations({ page: 1, pageSize: 5, sort: 'createdAt', order: 'desc' }),
       this.invitations({ page: 1, pageSize: 5, status: 'pending' }),

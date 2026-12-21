@@ -115,3 +115,36 @@ Owners choose **Leagues → Game officials** to invite an email address, replace
 The statistician records team timeouts and advances periods with read-only clocks. The timekeeper handles the game, shot and timeout clocks, possession and buzzer. The timekeeper waits for a timed game to start and receives scoreboard data without players, statistics or event history.
 
 The API enforces duties on reads and writes. Revocation releases affected devices and invalidates their clock commands in the membership transaction. See [live scoring](../docs/features/live-scoring.md).
+
+## Health checks and error monitoring
+
+`GET /health` answers `{ "status": "ok" }` while the process runs. `GET /health/ready` also runs a database query with a two-second limit and returns 503 when PostgreSQL is unavailable. Point the uptime monitor and load balancer at `/health/ready`. Neither endpoint requires a session or reveals versions.
+
+A global exception filter (`src/monitoring/`) leaves 4xx responses, including rate limits, unchanged. A 5xx response or unexpected failure returns `{ statusCode, message, reference }`, writes a sanitized log line with the same `ERR-XXXXXXXX` reference and adds the failure to an error group in `auth.error_events`. Groups are keyed by source, error name, route template and normalized message. Email addresses, long numbers and token-like strings are removed before logging or storage. Request bodies, query strings and headers are never recorded. Signed-in organizer users report page errors through `POST /support/errors`, limited to 30 per hour per account.
+
+Super Admin lists groups at `GET /admin/errors` (filters: `status` open, resolved or all; `source`; `reference`), resolves them with `POST /admin/errors/:id/resolve` and reads `GET /admin/system`. A resolved group that happens again reopens. Set `ERROR_ALERT_EMAIL` to email the operator when a new group appears or a resolved one returns. Alerts are limited to one per new group per hour and twenty per hour overall. If errors cannot be saved, one alert is sent per 30 minutes. `ADMIN_PORTAL_URL` adds a Super Admin link to alerts, and `SHOTCLOCK_RELEASE` labels the running build on the System page.
+
+Migration `1797758648472_error_monitoring` creates `auth.error_events`. Grant the runtime role SELECT, INSERT and UPDATE on it. The System page reads the latest applied migration from `kysely_migration` when the runtime role has SELECT on that table and shows it as unknown otherwise. Rolling back discards the error groups.
+
+## Pilot feedback
+
+Any signed-in account, including league officials, can send a problem, suggestion or question with `POST /support/feedback`. A problem can carry an impact of blocking, major or minor. The organizer app attaches a context object: the page path without query or fragment, browser, viewport, connectivity, an error reference and the release. Unknown context keys are rejected. An `organizationId` is stored only when the sender owns, administers or officiates in that organization. Otherwise it is dropped. Each account can send 10 items and 30 follow-up comments per hour. `GET /support/feedback` returns the sender's own items with replies, comments and public status changes. Private notes and priorities never reach the sender. `POST /support/feedback/:id/comments` adds a follow-up until the item is resolved or declined.
+
+Super Admin reads `GET /admin/feedback` (views awaiting, open, closed or all; filters kind, priority including `none`, organizationId and an `FB-XXXXXXXX` reference) and `GET /admin/feedback/:id`, and writes `POST /admin/feedback/:id/update` with any of `status`, `priority`, `reply` and `note`. A reply or public status change answers the sender and emails them. A priority change or note is triage and leaves the item waiting. A sender's comment returns it to the waiting view. Updates are recorded in the admin activity log. The dashboard reports `feedbackAwaiting` and `openErrors`.
+
+Set `FEEDBACK_NOTIFY_EMAIL` to tell the operator about new items and comments. Notifications include the summary and a Super Admin link, not the details. Migration `1797759256839_pilot_feedback` creates `auth.feedback` and `auth.feedback_events`. Grant the runtime role SELECT, INSERT and UPDATE on `auth.feedback` and SELECT and INSERT on `auth.feedback_events`. Rolling back refuses while any feedback exists. Export or delete it deliberately first. Deleting an account keeps its feedback without the sender link. Set a retention period during the privacy review.
+
+## Backups and restore checks
+
+`pnpm db:backup` writes a compressed custom-format `pg_dump` of `DB_NAME` to `BACKUP_DIR` (or `--dir`) as `<database>-<UTC time>.dump`, with a `.sha256` checksum beside it. Settings are loaded like migrations. The script connects as `DB_MIGRATION_USER` when set, because the runtime role cannot read every table. Passwords reach `pg_dump` only through its environment, and a `DB_SSL_CA` certificate goes to a private temporary file. The folder must be outside this repository because dumps contain personal data. The script keeps the newest `BACKUP_KEEP` (default 14, or `--keep`) dumps of that database and deletes only older files matching the same name pattern. It waits at most 60 seconds for table locks, for example during a migration, and exits non-zero on any failure, so a scheduler can alert on it.
+
+`pnpm db:restore-check [<dump>]` proves a backup restores. It checks the checksum, lists the archive, creates a temporary `shotclock_restore_check_<hex>` database, restores into it in one transaction with `--exit-on-error`, prints the latest migration and row counts for the main tables, and always drops the temporary database. Without an argument it checks the newest dump in `BACKUP_DIR`. The account needs CREATEDB. Point `RESTORE_CHECK_DB_HOST`, `_PORT`, `_USER` and `_PASSWORD` at another server, such as a staging or local PostgreSQL, when the production account cannot create databases. Install PostgreSQL client tools matching the server's major version, or set `PG_BIN` to their folder.
+
+Recommended pilot routine:
+
+1. Schedule `pnpm db:backup` daily (Windows Task Scheduler or cron) and copy the folder to encrypted storage in a second location. Hosting-provider backups or point-in-time recovery stay enabled in addition.
+2. Run `pnpm db:restore-check` after setting up the schedule, then weekly, and record the date and result.
+3. Take a backup immediately before applying migrations, and run the restore check before relying on it.
+4. Retain dumps no longer than the retention schedule agreed in the privacy review. Deleting a record from the database does not remove it from older dumps until they expire.
+
+To recover, create an empty database, restore with `pg_restore --no-owner --dbname <new database> <dump>`, reapply the runtime grants listed in this README, run `pnpm migrate:latest` if the dump predates the code, and point `DB_NAME` at it after verification.
