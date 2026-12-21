@@ -14,7 +14,9 @@ const LIVE_ROUTE = /^\/league\/games\/[^/]+\/live(\/|$)/;
 // Entering one player may require both creating a player and registering them on a team.
 const ROSTER_ROUTE = /^\/league\/(?:organizations\/[^/]+\/players(?:\/[^/]+(?:\/fork)?)?|players\/[^/]+|season-teams\/[^/]+\/roster|rosters\/[^/]+)\/?$/i;
 
-export function leagueBucket(method: string, path: string, authenticated: boolean, limits: LeagueLimits): [string, number] {
+export function leagueBucket(method: string, requestPath: string, authenticated: boolean, limits: LeagueLimits): [string, number] {
+  // Routing ignores letter case and a trailing slash, so variants must land in the same bucket.
+  const path = requestPath.toLowerCase().replace(/(.)\/+$/, '$1');
   if (!authenticated) return ['anonymous', limits.anonymous];
   if (LIVE_ROUTE.test(path)) return ['live', limits.live];
   if (method !== 'GET' && SCHEDULE_ROUTE.test(path)) return ['schedule', limits.schedule];

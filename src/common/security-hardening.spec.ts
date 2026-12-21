@@ -42,6 +42,12 @@ describe('league rate limit buckets', () => {
     expect(leagueBucket('DELETE', '/league/teams/t', true, limits)).toEqual(['write', 60]);
     expect(leagueBucket('POST', '/league/seasons/s/schedule/preview', false, limits)).toEqual(['anonymous', 60]);
   });
+  it('classifies letter-case and trailing-slash variants like the route they reach', () => {
+    expect(leagueBucket('POST', '/league/Seasons/s/SCHEDULE/preview/', true, limits)).toEqual(['schedule', 20]);
+    expect(leagueBucket('POST', '/League/Games/g/LIVE/events', true, limits)).toEqual(['live', 600]);
+    expect(leagueBucket('POST', '/league/Season-Teams/t/Roster/', true, limits)).toEqual(['roster', 120]);
+    expect(leagueBucket('GET', '/', true, limits)).toEqual(['read', 300]);
+  });
 });
 
 describe('database TLS settings', () => {

@@ -230,4 +230,14 @@ describeDatabase('authentication against isolated PostgreSQL', () => {
     // Logout is deliberately not throttled.
     await request(app.getHttpServer()).post('/auth/logout').send({ refreshToken: 'unknown' }).expect(204);
   });
+
+  it('counts path variants against one budget and never limits refresh per address', async () => {
+    const email = newEmail();
+    const variants = ['/auth/forgot-password', '/auth/FORGOT-PASSWORD', '/Auth/Forgot-Password/'];
+    for (let i = 0; i < 10; i++) await request(app.getHttpServer()).post(variants[i % 3]).send({ email }).expect(200);
+    for (const path of variants) await request(app.getHttpServer()).post(path).send({ email }).expect(429);
+    for (let i = 0; i < 101; i++) {
+      await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: `unknown-${i}` }).expect(401);
+    }
+  });
 });
