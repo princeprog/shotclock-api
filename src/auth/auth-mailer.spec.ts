@@ -3,6 +3,11 @@ import { AuthMailer, authLink } from './auth-mailer.service';
 import { createServer, type Server } from 'node:net';
 import type { AddressInfo } from 'node:net';
 
+// ConfigService falls back to process.env, so SMTP settings from CI or a local .env must not leak in.
+const savedEnv = { ...process.env };
+beforeEach(() => { for (const key of Object.keys(process.env)) if (key.startsWith('SMTP_')) delete process.env[key]; });
+afterEach(() => { Object.assign(process.env, savedEnv); });
+
 describe('authentication links', () => {
   it.each(['verify', 'reset'] as const)('keeps %s tokens in fragments', (purpose) => {
     const url = new URL(authLink(new URL('https://example.test'), purpose, 'token+/='));
