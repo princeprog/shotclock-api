@@ -225,18 +225,59 @@ databaseTests('participation and audited corrections', () => {
     expect(stats.find((s) => s.roster_id === roster[0][1])).toMatchObject({ points: 0, rebounds: 0, assists: 0 });
   });
 
-  it('protects DNP and roster ownership while allowing explicit participation correction', async () => {
+  it('keeps older consoles\' participation working, and lets a play override DNP', async () => {
     await post(`${path}/participation`, { deviceId: randomUUID(), rosterId: roster[0][0], status: 'played' }).expect(409);
     await post(`${path}/participation`, { deviceId: device, rosterId: randomUUID(), status: 'played' }).expect(400);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(201);
-    expect((await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(201)).body.rejected)
-      .toEqual([expect.objectContaining({ error: 'Mark this player as played before recording statistics.' })]);
-    await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'played' }).expect(201);
-    const play = event(); await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201);
+    const play = event();
+    const recorded = (await post(`${path}/events`, { deviceId: device, events: [play] }).expect(201)).body;
+    expect(recorded.rejected).toEqual([]);
+    expect(recorded.home.players[0]).toMatchObject({ points: 2, participation: 'played' });
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'dnp' }).expect(400);
     await post(`${path}/events/${play.id}/void`, { deviceId: device }).expect(201);
     await post(`${path}/participation`, { deviceId: device, rosterId: roster[0][0], status: 'unmarked' }).expect(201);
     expect((await get(path).expect(200)).body.home.players[0].participation).toBe('unmarked');
+  });
+
+  it('does not count a player whose only play was undone or given to someone else', async () => {
+    const mistap = event(), wrongPlayer = event({ rosterId: roster[0][1] });
+    await post(`${path}/events`, { deviceId: device, events: [mistap, wrongPlayer] }).expect(201);
+    const undone = (await post(`${path}/events/${mistap.id}/void`, { deviceId: device }).expect(201)).body;
+    expect(undone.home.players[0].participation).toBe('unmarked');
+    const moved = (await post(`${path}/events/${wrongPlayer.id}/correct`, { deviceId: device, commandId: randomUUID(), expectedRevision: 0,
+      event: { ...wrongPlayer, rosterId: roster[0][2] } }).expect(201)).body;
+    expect(moved.home.players.map((p: { participation: string }) => p.participation)).toEqual(['unmarked', 'unmarked', 'played']);
+    await post(`${path}/finish`, { deviceId: device }).expect(201);
+    const stats = await app.get(DatabaseService).db.selectFrom('league.player_game_stats').select('roster_id').where('game_id', '=', gameId).execute();
+    expect(stats.map((row) => row.roster_id)).toEqual([roster[0][2]]);
+  });
+
+  it('settles who played from the finish checklist and keeps it through reopening', async () => {
+    const appearances = async () => (await get(path).expect(200)).body;
+    const statuses = (game: { home: { players: { participation: string }[] }; away: { players: { participation: string }[] } }) =>
+      [game.home, game.away].map((side) => side.players.map((p) => p.participation));
+    await post(`${path}/events`, { deviceId: device, events: [event()] }).expect(201);
+    // Saved by an older console during the game; the checklist replaces it.
+    await post(`${path}/participation`, { deviceId: device, rosterId: roster[1][2], status: 'played' }).expect(201);
+    await post(`${path}/finish`, { deviceId: device, played: [randomUUID()] }).expect(400);
+    await post(`${path}/finish`, { deviceId: device, played: ['not-an-id'] }).expect(400);
+    expect((await appearances()).status).toBe('live');
+    await post(`${path}/finish`, { deviceId: device, played: [roster[0][1], roster[1][0], roster[1][0]] }).expect(201);
+    expect(statuses(await appearances())).toEqual([['played', 'played', 'dnp'], ['played', 'dnp', 'dnp']]);
+    const db = app.get(DatabaseService).db;
+    const saved = () => db.selectFrom('league.player_game_stats').select(['roster_id', 'points']).where('game_id', '=', gameId).orderBy('points', 'desc').execute();
+    const first = await saved();
+    expect(first).toHaveLength(3);
+    expect(first[0]).toEqual({ roster_id: roster[0][0], points: 2 });
+    expect(first.slice(1).map((row) => row.roster_id).sort()).toEqual([roster[0][1], roster[1][0]].sort());
+
+    await post(`${path}/reopen`, {}).expect(201);
+    await post(`${path}/claim`, { deviceId: device }).expect(201);
+    // Someone left off the checklist can still be recorded, and an empty checklist clears the earlier ticks.
+    await post(`${path}/events`, { deviceId: device, events: [event({ kind: 'rebound', points: undefined, rosterId: roster[0][2] })] }).expect(201);
+    expect(statuses(await appearances())).toEqual([['played', 'played', 'played'], ['played', 'dnp', 'dnp']]);
+    await post(`${path}/finish`, { deviceId: device, played: [] }).expect(201);
+    expect((await saved()).map((row) => row.roster_id).sort()).toEqual([roster[0][0], roster[0][2]].sort());
   });
 
   it('atomically reattributes a basket, preserves its original entry and retries without duplicate corrections', async () => {

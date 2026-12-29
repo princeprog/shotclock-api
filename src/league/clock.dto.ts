@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 import { LiveDeviceDto } from './league.dto';
 import { actions, type Action } from './timers';
 
@@ -7,6 +7,11 @@ export class PeriodDto extends LiveDeviceDto {
   @IsOptional() @IsBoolean() early?: boolean;
   // The period the device is ending, so a retry after a lost response cannot end the next one too.
   @IsOptional() @IsInt() @Min(1) @Max(20) period?: number;
+}
+export class FinishDto extends PeriodDto {
+  // Players who appeared without a recorded play. Anyone with a counted play is included automatically.
+  // Older consoles leave this out and keep the participation they saved during the game.
+  @IsOptional() @IsArray() @ArrayMaxSize(150) @IsUUID(undefined, { each: true }) played?: string[];
 }
 export class ControlDto extends LiveDeviceDto {
   @IsInt() @Min(1) epoch!: number;

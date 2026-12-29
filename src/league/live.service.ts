@@ -3,7 +3,7 @@ import { logGameActivity } from './organization-access';
 import { scoreboard } from '../public/venue.service';
 import { applyCommand, checkPeriod, control } from './clock-state';
 import { changeTimeoutClaim, endPeriodTimeout, scorerRequest } from './linked-timeouts';
-import type { ClaimDto, CommandDto, ControlDto, PeriodDto } from './clock.dto';
+import type { ClaimDto, CommandDto, ControlDto, FinishDto, PeriodDto } from './clock.dto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { sql, type Kysely, type Transaction, type UpdateObject } from 'kysely';
 import { DatabaseService } from '../database/database.service';
@@ -185,7 +185,6 @@ export class LiveService {
     const sides = [game.home_season_team_id, game.away_season_team_id];
     const rosters = await tx.selectFrom('league.rosters').select(['id', 'season_team_id']).where('season_team_id', 'in', sides.filter((id): id is string => !!id)).execute();
     const rosterTeam = new Map(rosters.map((roster) => [roster.id, roster.season_team_id]));
-    const dnp = new Set((await tx.selectFrom('league.game_participation').select('roster_id').where('game_id', '=', gameId).where('status', '=', 'dnp').execute()).map((row) => row.roster_id));
     const known = new Set((await tx.selectFrom('league.game_events').select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
     const reserved = state.timing_mode === 'stats' ? null : new Set((await tx.selectFrom('league.game_timeouts')
       .select('id').where('id', 'in', events.map((event) => event.id)).execute()).map((row) => row.id));
@@ -203,14 +202,10 @@ export class LiveService {
         : playerKind && rosterTeam.get(event.rosterId ?? '') !== event.seasonTeamId ? 'Choose a player from that team’s roster'
         : !playerKind && event.rosterId ? 'A timeout belongs to the team, not a player'
         : (event.kind === 'points') !== (event.points !== undefined && event.points !== null) ? 'Points must be 1, 2 or 3 for a scoring play'
-        : playerKind && dnp.has(event.rosterId!) ? 'Mark this player as played before recording statistics.'
         : playerKind && (fouls.get(event.rosterId!) ?? 0) >= FOUL_LIMIT ? 'This player has fouled out, so no more plays can be recorded for them'
         : null;
       if (problem) { rejected.push({ id: event.id, error: problem }); continue; }
-      if (playerKind) {
-        await this.markPlayed(tx, gameId, event.rosterId!, user);
-        if (event.kind === 'foul') fouls.set(event.rosterId!, (fouls.get(event.rosterId!) ?? 0) + 1);
-      }
+      if (event.kind === 'foul') fouls.set(event.rosterId!, (fouls.get(event.rosterId!) ?? 0) + 1);
       sequence += 1;
       await tx.insertInto('league.game_events').values({ id: event.id, game_id: gameId, sequence, kind: event.kind, points: event.kind === 'points' ? event.points! : null, season_team_id: event.seasonTeamId,
         roster_id: playerKind ? event.rosterId! : null, period: event.period, clock_ms: event.clockMs ?? null, recorded_by_user_id: user, device_id: deviceId, client_recorded_at: new Date(event.recordedAt) }).execute();
@@ -235,11 +230,6 @@ export class LiveService {
     if (!event.voided_at) await tx.updateTable('league.game_events').set({ voided_at: new Date(), voided_by_user_id: user }).where('id', '=', eventId).execute();
     await this.bump(tx, gameId);
   }); return this.get(user, gameId); }
-
-  private async markPlayed(tx: Transaction<DB>, gameId: string, rosterId: string, user: string) {
-    await tx.insertInto('league.game_participation').values({ game_id: gameId, roster_id: rosterId, status: 'played', updated_by_user_id: user })
-      .onConflict((c) => c.columns(['game_id', 'roster_id']).doUpdateSet({ status: 'played', updated_by_user_id: user, updated_at: new Date() })).execute();
-  }
 
   async participation(user: string, gameId: string, dto: LiveParticipationDto) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
@@ -288,14 +278,11 @@ export class LiveService {
     } else {
       const roster = event.rosterId && await tx.selectFrom('league.rosters').select('season_team_id').where('id', '=', event.rosterId).executeTakeFirst();
       if (!roster || roster.season_team_id !== event.seasonTeamId) throw new BadRequestException('Choose a player from that team.');
-      const participation = await tx.selectFrom('league.game_participation').select('status').where('game_id', '=', gameId).where('roster_id', '=', event.rosterId!).executeTakeFirst();
-      if (participation?.status === 'dnp') throw new BadRequestException('Mark this player as played before recording statistics.');
       if (event.kind === 'foul') {
         const fouls = await tx.selectFrom('league.game_events').select(sql<number>`count(*)::int`.as('count')).where('game_id', '=', gameId)
           .where('id', '!=', eventId).where('roster_id', '=', event.rosterId!).where('kind', '=', 'foul').where('voided_at', 'is', null).executeTakeFirstOrThrow();
         if (fouls.count >= FOUL_LIMIT) throw new BadRequestException('This player already has five fouls.');
       }
-      await this.markPlayed(tx, gameId, event.rosterId!, user);
     }
     const before = { kind: original.kind, points: original.points, seasonTeamId: original.season_team_id, rosterId: original.roster_id, period: original.period, clockMs: original.clock_ms };
     await tx.insertInto('league.game_event_corrections').values({ id: dto.commandId, event_id: eventId, revision: original.revision + 1, before_value: before,
@@ -345,9 +332,20 @@ export class LiveService {
       clock_changed_at: new Date(), clock_epoch: sql`clock_epoch + 1` });
   }); return this.get(user, gameId); }
 
+  // The finish checklist settles who played: anyone with a counted play, plus the players ticked without one.
+  private async settleAppearances(tx: Transaction<DB>, gameId: string, user: string, players: { rosterId: string; participation: string }[], recorded: Set<string>, ticked: string[]) {
+    const known = new Set(players.map((player) => player.rosterId));
+    if (ticked.some((id) => !known.has(id))) throw new BadRequestException('Choose players from this game.');
+    const played = new Set([...recorded, ...ticked]);
+    for (const player of players) player.participation = played.has(player.rosterId) ? 'played' : 'dnp';
+    if (players.length) await tx.insertInto('league.game_participation')
+      .values(players.map((player) => ({ game_id: gameId, roster_id: player.rosterId, status: player.participation, updated_by_user_id: user })))
+      .onConflict((c) => c.columns(['game_id', 'roster_id']).doUpdateSet((eb) => ({ status: eb.ref('excluded.status'), updated_by_user_id: user, updated_at: new Date() }))).execute();
+  }
+
   // Finishing writes the final score through the normal result path, so standings and brackets update as usual,
   // and replaces the game's player stats with the totals of its plays, flagging the winning team's best player.
-  async finish(user: string, gameId: string, deviceId: string, dto: PeriodDto = {deviceId}) { await this.db.transaction().execute(async (tx) => {
+  async finish(user: string, gameId: string, deviceId: string, dto: FinishDto = {deviceId}) { await this.db.transaction().execute(async (tx) => {
     const game = await this.writable(user, gameId, tx);
     const state = await this.liveState(tx, gameId, deviceId, user);
     const stopped = checkPeriod(state,dto);
@@ -356,8 +354,14 @@ export class LiveService {
     if (state.period < state.period_count) throw new BadRequestException('Play every regulation period before finishing the game');
     const current = await this.snapshot(gameId, tx);
     if (current.home.score === current.away.score) throw new BadRequestException('The score is tied. Start overtime to decide the game.');
+    const players = [...current.home.players, ...current.away.players];
+    if (dto.played) {
+      const recorded = await tx.selectFrom('league.game_events').select('roster_id').distinct().where('game_id', '=', gameId)
+        .where('voided_at', 'is', null).where('roster_id', 'is not', null).execute();
+      await this.settleAppearances(tx, gameId, user, players, new Set(recorded.map((row) => row.roster_id!)), dto.played);
+    }
     await tx.deleteFrom('league.player_game_stats').where('game_id', '=', gameId).execute();
-    const lines = [...current.home.players, ...current.away.players].filter((line) => line.participation === 'played');
+    const lines = players.filter((line) => line.participation === 'played');
     const best = bestPlayer((current.home.score > current.away.score ? current.home : current.away).players);
     if (lines.length) await tx.insertInto('league.player_game_stats').values(lines.map((line) => ({ game_id: gameId, roster_id: line.rosterId, points: line.points, rebounds: line.rebounds,
       assists: line.assists, steals: line.steals, blocks: line.blocks, turnovers: line.turnovers, fouls: line.fouls, best_player: line.rosterId === best?.rosterId }))).execute();
